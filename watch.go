@@ -264,7 +264,7 @@ func isAuthError(message string) bool {
 	}
 	_ = json.Unmarshal([]byte(message), &doc) // no msgCode: not an auth error
 	switch doc.MsgCode {
-	case 400, 403, 600, msgCodeTokenExpired:
+	case 400, 403, 600, msgCodeTokenInvalid, msgCodeTokenExpired:
 		return true
 	}
 	return false

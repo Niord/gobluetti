@@ -143,7 +143,7 @@ successful `CONNECTED`.
 
 ### Requirement: Authentication errors
 When the server sends a STOMP `ERROR` whose `message` header holds JSON with `msgCode` 400, 403,
-600, or 805, `Watch` SHALL refresh the token, notify the token callback, and reconnect. If the
+600, 800, or 805, `Watch` SHALL refresh the token, notify the token callback, and reconnect. If the
 refresh is impossible or rejected, `Watch` SHALL return an error matching `ErrLoginRequired`.
 
 #### Scenario: Token expired on the websocket

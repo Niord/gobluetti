@@ -25,6 +25,7 @@ const (
 
 const (
 	maxAPIResponse      = 1 << 20
+	msgCodeTokenInvalid = 800 // "访问令牌已过期！": the cloud revoked the token before its expiry
 	msgCodeTokenExpired = 805
 	refreshWindow       = 7 * 24 * time.Hour // upstream refreshes when less than this is left
 	refreshInterval     = time.Hour          // and not more often than this
@@ -121,7 +122,7 @@ func (c *Client) freshToken(ctx context.Context) *Token {
 		return c.tok
 	}
 	c.lastRefresh = time.Now()
-	// A failure is fine: the current token still works or the gateway answers 805.
+	// A failure is fine: the current token still works or the gateway answers 800 or 805.
 	if tok, err := c.auth.Refresh(ctx, c.tok); err == nil {
 		c.setToken(tok)
 	}
@@ -158,7 +159,7 @@ func (c *Client) setToken(tok *Token) {
 }
 
 // call sends one API request and decodes the response data into out. On msgCode
-// 805 it renews the token and retries once; the gateway rejected the first
+// 800 or 805 it renews the token and retries once; the gateway rejected the first
 // attempt before acting on it, so even a command is safe to replay.
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	tok := c.freshToken(ctx)
@@ -175,7 +176,7 @@ func (c *Client) call(ctx context.Context, method, path string, query url.Values
 	return err
 }
 
-// send makes one request with tok. It reports msgCode 805 as expired instead of an error.
+// send makes one request with tok. It reports msgCode 800 or 805 as expired instead of an error.
 func (c *Client) send(ctx context.Context, tok *Token, method, path string, query url.Values, body, out any) (expired bool, err error) {
 	target := c.apiBase(tok) + path
 	if len(query) > 0 {
@@ -222,8 +223,8 @@ func (c *Client) send(ctx context.Context, tok *Token, method, path string, quer
 	return expired, err
 }
 
-// decodeEnvelope unwraps {msgId, msgCode, data} into out. It reports msgCode 805
-// as expired, any other non-zero msgCode as an [*APIError].
+// decodeEnvelope unwraps {msgId, msgCode, data} into out. It reports msgCode 800
+// or 805 as expired, any other non-zero msgCode as an [*APIError].
 func decodeEnvelope(data []byte, out any) (expired bool, err error) {
 	var envelope struct {
 		MsgID   string          `json:"msgId"`
@@ -235,7 +236,7 @@ func decodeEnvelope(data []byte, out any) (expired bool, err error) {
 		return false, errors.New("response is not a JSON envelope")
 	}
 	switch {
-	case envelope.MsgCode == msgCodeTokenExpired:
+	case envelope.MsgCode == msgCodeTokenInvalid, envelope.MsgCode == msgCodeTokenExpired:
 		return true, nil
 	case envelope.MsgCode != 0:
 		return false, &APIError{MsgCode: envelope.MsgCode, MsgID: envelope.MsgID, Message: envelope.Message}

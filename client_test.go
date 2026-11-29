@@ -3,10 +3,12 @@ package gobluetti_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -178,47 +180,58 @@ func TestProactiveRefreshFailureTolerated(t *testing.T) {
 	}
 }
 
-// expiredFor answers 805 to requests carrying the given access token.
-func expiredFor(token string) func(gatewayRequest) (int, string) {
+// expiredFor answers msgCode to requests carrying the given access token.
+func expiredFor(token string, msgCode int) func(gatewayRequest) (int, string) {
 	return func(r gatewayRequest) (int, string) {
 		if r.header.Get("Authorization") == token {
-			return http.StatusOK, `{"msgId":"m","msgCode":805}`
+			return http.StatusOK, fmt.Sprintf(`{"msgId":"m","msgCode":%d}`, msgCode)
 		}
 		return ok(`[]`)
 	}
 }
 
 func TestExpiredTokenRenewed(t *testing.T) {
-	_, auth := newFakeSSO(t, http.StatusOK, `{"access_token":"new","expires_in":3600}`)
-	gw, gwURL := newFakeGateway(t, expiredFor("old"))
-	c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "old", RefreshToken: "ref"})
-	var saved int
-	c.OnToken = func(*gobluetti.Token) { saved++ }
-	if _, err := c.Devices(t.Context()); err != nil {
-		t.Fatalf("Devices() after 805 error = %v", err)
-	}
-	if n := len(gw.requests()); n != 2 {
-		t.Errorf("Devices() after 805 sent %d gateway requests, want 2", n)
-	}
-	if saved != 1 {
-		t.Errorf("OnToken called %d times, want 1", saved)
+	for _, msgCode := range []int{800, 805} {
+		t.Run(strconv.Itoa(msgCode), func(t *testing.T) {
+			sso, auth := newFakeSSO(t, http.StatusOK, `{"access_token":"new","expires_in":3600}`)
+			gw, gwURL := newFakeGateway(t, expiredFor("old", msgCode))
+			c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "old", RefreshToken: "ref", Expiry: time.Now().Add(30 * 24 * time.Hour)})
+			var saved []string
+			c.OnToken = func(tok *gobluetti.Token) { saved = append(saved, tok.AccessToken) }
+			if _, err := c.Devices(t.Context()); err != nil {
+				t.Fatalf("Devices() after msgCode %d error = %v", msgCode, err)
+			}
+			if n := len(sso.requests()); n != 1 {
+				t.Errorf("Devices() after msgCode %d sent %d refreshes, want 1", msgCode, n)
+			}
+			if n := len(gw.requests()); n != 2 {
+				t.Errorf("Devices() after msgCode %d sent %d gateway requests, want 2", msgCode, n)
+			}
+			if !slices.Equal(saved, []string{"new"}) {
+				t.Errorf("OnToken calls = %v, want [new]", saved)
+			}
+		})
 	}
 }
 
 func TestLoginRequired(t *testing.T) {
 	tests := []struct {
 		name      string
+		msgCode   int
 		ssoStatus int
 		ssoBody   string
 		wantOAuth bool
 	}{
-		{name: "refresh rejected", ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantOAuth: true},
-		{name: "805 again after refresh", ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
+		{name: "805 refresh rejected", msgCode: 805, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantOAuth: true},
+		{name: "805 again after refresh", msgCode: 805, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
+		{name: "800 refresh rejected", msgCode: 800, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantOAuth: true},
+		{name: "800 again after refresh", msgCode: 800, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, auth := newFakeSSO(t, tt.ssoStatus, tt.ssoBody)
-			_, gwURL := newFakeGateway(t, func(gatewayRequest) (int, string) { return 200, `{"msgId":"m","msgCode":805}` })
+			body := fmt.Sprintf(`{"msgId":"m","msgCode":%d}`, tt.msgCode)
+			_, gwURL := newFakeGateway(t, func(gatewayRequest) (int, string) { return http.StatusOK, body })
 			c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "acc-secret", RefreshToken: "ref-secret"})
 			_, err := c.Devices(t.Context())
 			if !errors.Is(err, gobluetti.ErrLoginRequired) {
@@ -234,9 +247,25 @@ func TestLoginRequired(t *testing.T) {
 	}
 }
 
+func TestOtherMsgCodeNotRenewed(t *testing.T) {
+	sso, auth := newFakeSSO(t, http.StatusOK, `{"access_token":"new"}`)
+	gw, gwURL := newFakeGateway(t, expiredFor("old", 1001))
+	c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "old", RefreshToken: "ref"})
+	_, err := c.Devices(t.Context())
+	if apiErr, isAPI := errors.AsType[*gobluetti.APIError](err); !isAPI || apiErr.MsgCode != 1001 {
+		t.Fatalf("Devices() error = %v, want *APIError with MsgCode 1001", err)
+	}
+	if errors.Is(err, gobluetti.ErrLoginRequired) {
+		t.Errorf("Devices() error = %v, must not match ErrLoginRequired", err)
+	}
+	if n, m := len(sso.requests()), len(gw.requests()); n != 0 || m != 1 {
+		t.Errorf("msgCode 1001 caused %d refreshes and %d gateway requests, want 0 and 1", n, m)
+	}
+}
+
 func TestConcurrentRenewal(t *testing.T) {
 	sso, auth := newFakeSSO(t, http.StatusOK, `{"access_token":"new","expires_in":3600}`)
-	_, gwURL := newFakeGateway(t, expiredFor("old"))
+	_, gwURL := newFakeGateway(t, expiredFor("old", 805))
 	c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "old", RefreshToken: "ref"})
 	var wg sync.WaitGroup
 	for range 4 {

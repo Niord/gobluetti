@@ -3,6 +3,7 @@ package gobluetti
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -293,15 +294,16 @@ func TestWatchBackoff(t *testing.T) {
 }
 
 func TestWatchAuthError(t *testing.T) {
-	const tokenError = "ERROR\nmessage:{\"msgCode\"\\c805,\"message\"\\c\"token expired\"}\n\n\x00"
 	tests := []struct {
 		name      string
+		msgCode   int
 		ssoStatus int
 		ssoBody   string
 		wantLogin bool
 	}{
-		{name: "renewed", ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new","expires_in":3600}`},
-		{name: "refresh rejected", ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantLogin: true},
+		{name: "805 renewed", msgCode: 805, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new","expires_in":3600}`},
+		{name: "800 renewed", msgCode: 800, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new","expires_in":3600}`},
+		{name: "refresh rejected", msgCode: 805, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantLogin: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -318,7 +320,7 @@ func TestWatchAuthError(t *testing.T) {
 				auths = append(auths, c.headers["Authorization"])
 				mu.Unlock()
 				if n == 1 {
-					p.send(tokenError)
+					p.send(fmt.Sprintf("ERROR\nmessage:{\"msgCode\"\\c%d,\"message\"\\c\"token expired\"}\n\n\x00", tt.msgCode))
 					p.next()
 					return
 				}

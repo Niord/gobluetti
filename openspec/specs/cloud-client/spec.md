@@ -70,13 +70,26 @@ the current token has not expired.
 - **THEN** the call proceeds with the current token
 
 ### Requirement: Expired token recovery
-When the gateway answers with `msgCode` 805, the client SHALL refresh the token and retry the
-call once. When the refresh is impossible or rejected, or the retry again returns 805, the call
-SHALL return an error matching `ErrLoginRequired`.
+When the gateway answers with `msgCode` 800 or 805, the client SHALL refresh the token and retry
+the call once, whatever the token's stored expiry. When the refresh is impossible or rejected, or
+the retry again returns 800 or 805, the call SHALL return an error matching `ErrLoginRequired`.
+Any other non-zero `msgCode` SHALL be returned as `*APIError` without a refresh.
 
 #### Scenario: Expired token renewed
 - **WHEN** a call gets msgCode 805 and the refresh succeeds
 - **THEN** the call is retried once with the new token and returns its result
+
+#### Scenario: Token revoked before its expiry
+- **WHEN** a call with a token that expires in 30 days gets msgCode 800 and the refresh succeeds
+- **THEN** the call is retried once with the new token, returns its result, and the token callback receives the new token
+
+#### Scenario: Revoked again after refresh
+- **WHEN** a call gets msgCode 800, the refresh succeeds, and the retry gets msgCode 800 again
+- **THEN** the call returns an error matching `ErrLoginRequired`
+
+#### Scenario: Other gateway error
+- **WHEN** a call gets msgCode 1001
+- **THEN** the call returns an `*APIError` with `MsgCode` 1001 and no refresh is made
 
 #### Scenario: Refresh token rejected
 - **WHEN** a call gets msgCode 805 and SSO rejects the refresh with `invalid_grant`
@@ -136,7 +149,7 @@ account has no device with that serial number, it SHALL return an error matching
 The client SHALL send a command with `POST /api/bluiotdata/ha/v1/fulfillment` and the JSON body
 `{"sn": <sn>, "fnCode": <code>, "fnValue": <value>}`. It succeeds only when the gateway answers
 `msgCode` 0. The client SHALL NOT validate the value itself, and SHALL NOT retry a command except
-the single retry after 805.
+the single retry after 800 or 805.
 
 #### Scenario: Turn AC output off
 - **WHEN** the caller sends `SetCtrlAc` = `"0"` to `SN1`
@@ -189,6 +202,6 @@ default.
 The client SHALL NOT log tokens, and SHALL NOT include tokens or response bodies in error
 messages.
 
-#### Scenario: Error after 805
+#### Scenario: Error after 800 or 805
 - **WHEN** a call fails with `ErrLoginRequired`
 - **THEN** the error message contains neither the access token nor the refresh token
