@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -471,5 +472,59 @@ func TestDeviceStates(t *testing.T) {
 				t.Errorf("DeviceStates(%q) =\n%+v\nwant\n%+v", tt.sns, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestRecordedAP300Replies serves the two REST replies an AP300 account gave on
+// 2026-11-29, scrubbed: the device list with every value "0" while the station
+// was running, and deviceStates with live values (replaced by made-up ones).
+// Zeros decode as zeros; deciding that they are not real is the caller's job.
+func TestRecordedAP300Replies(t *testing.T) {
+	replies := map[string]string{
+		"/api/bluiotdata/ha/v2/devices":      "testdata/rest/devices-ap300-zeros.json",
+		"/api/bluiotdata/ha/v1/deviceStates": "testdata/rest/devicestates-ap300.json",
+	}
+	_, gwURL := newFakeGateway(t, func(r gatewayRequest) (int, string) {
+		b, err := os.ReadFile(replies[r.path])
+		if err != nil {
+			t.Errorf("fake gateway: %s: %v", r.path, err)
+			return http.StatusNotFound, ""
+		}
+		return http.StatusOK, string(b)
+	})
+	c := newTestClient(gwURL, nil, gobluetti.Token{AccessToken: "acc"})
+
+	devs, err := c.Devices(t.Context())
+	if err != nil || len(devs) != 1 {
+		t.Fatalf("Devices() = %d devices, %v, want 1 device", len(devs), err)
+	}
+	dev := devs[0]
+	if dev.SN != "SN1" || dev.Model != "AP300-AP300" || !dev.Online || !dev.Bound || len(dev.States) != 13 {
+		t.Errorf("Devices() metadata = %+v, want SN1, AP300-AP300, online, bound, 13 states", dev)
+	}
+	for _, s := range dev.States {
+		if s.Value != "0" {
+			t.Errorf("Devices() state %s = %q, want %q as recorded", s.Code, s.Value, "0")
+		}
+	}
+	if mode, _ := dev.State(gobluetti.FnWorkMode); len(mode.Options) != 4 {
+		t.Errorf("Devices() work mode options = %+v, want 4", mode.Options)
+	}
+
+	states, err := c.DeviceStates(t.Context(), "SN1")
+	if err != nil || len(states) != 1 {
+		t.Fatalf("DeviceStates(SN1) = %d devices, %v, want 1 device", len(states), err)
+	}
+	want := map[string]string{
+		gobluetti.FnSOC:         "80",
+		gobluetti.FnACLoadPower: "480",
+		gobluetti.FnGridPower:   "500",
+		gobluetti.FnACOutput:    "1",
+		gobluetti.FnWorkMode:    "workmode_1",
+	}
+	for code, value := range want {
+		if s, _ := states[0].State(code); s.Value != value {
+			t.Errorf("DeviceStates(SN1) state %s = %q, want %q", code, s.Value, value)
+		}
 	}
 }

@@ -110,7 +110,7 @@ tok, err = auth.Refresh(ctx, tok)
 c := gobluetti.NewClient(nil, tok)
 c.OnToken = func(tok *gobluetti.Token) { /* збережіть його */ }
 
-devs, err := c.Devices(ctx) // усі станції з їхніми станами
+devs, err := c.Devices(ctx) // усі станції з їхніми станами (про значення див. нижче)
 soc, _ := devs[0].State(gobluetti.FnSOC)
 fmt.Println(devs[0].Model, soc.Value, soc.Unit)
 
@@ -159,6 +159,11 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) {
 - `Watch(ctx, func(sn string))` і далі працює і повідомляє лише, яка станція змінилася.
 - `c.DeviceStates(ctx, sn1, sn2)` читає поточні значення кількох станцій одним запитом. Він
   легший за `Devices`, але без назв, варіантів і одиниць.
+- **Значення читайте з `DeviceStates` або пушів, а не з `Devices`.** З 2026-11-05 список
+  пристроїв віддає `"0"` для кожного стану працюючої AP300, а `DeviceStates` і пуші несуть
+  справжні значення. Офіційна інтеграція читає список лише під час налаштування. `Devices`
+  потрібен для назв, варіантів і одиниць. BLUETTI попередила, що обмежить частоту викликів
+  `DeviceStates`: викликайте його після пушу, а не за коротким таймером.
 
 ## Командний рядок
 

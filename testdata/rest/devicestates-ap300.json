@@ -1,0 +1,98 @@
+{
+  "appId": null,
+  "msgId": "m",
+  "msgCode": 0,
+  "message": "OK",
+  "data": [
+    {
+      "sn": "SN1",
+      "online": "1",
+      "isBindByCurUser": "1",
+      "name": null,
+      "model": null,
+      "supportNetwork": "1",
+      "stateList": [
+        {
+          "fnCode": "SetCtrlWorkMode",
+          "fnName": "Working mode",
+          "fnValue": "workmode_1",
+          "fnType": "SELECT"
+        },
+        {
+          "fnCode": "DsgFullTime",
+          "fnName": "Battery Time In Minutes",
+          "fnValue": "900",
+          "fnType": "SENSOR"
+        },
+        {
+          "fnCode": "SOC",
+          "fnName": "Battery Level",
+          "fnValue": "80",
+          "fnType": "SENSOR"
+        },
+        {
+          "fnCode": "SetCtrlAc",
+          "fnName": "AC",
+          "fnValue": "1",
+          "fnType": "SWITCH"
+        },
+        {
+          "fnCode": "PVAllTotalPower",
+          "fnName": "Photovoltaics Input Power",
+          "fnValue": "0",
+          "fnType": "SENSOR"
+        },
+        {
+          "fnCode": "GridAllTotalPower",
+          "fnName": "Grid Input Power",
+          "fnValue": "500",
+          "fnType": "SENSOR"
+        },
+        {
+          "fnCode": "SetCtrlDc",
+          "fnName": "DC",
+          "fnValue": "0",
+          "fnType": "SWITCH"
+        },
+        {
+          "fnCode": "SetACECO",
+          "fnName": "AC ECO",
+          "fnValue": "0",
+          "fnType": "SWITCH"
+        },
+        {
+          "fnCode": "SetDCECO",
+          "fnName": "DC ECO",
+          "fnValue": "0",
+          "fnType": "SWITCH"
+        },
+        {
+          "fnCode": "ChgFullTime",
+          "fnName": "Full Charge Time In Minutes",
+          "fnValue": "0",
+          "fnType": "SENSOR"
+        },
+        {
+          "fnCode": "DCLoadAllTotalPower",
+          "fnName": "Direct Current Out Power",
+          "fnValue": "0",
+          "fnType": "SENSOR"
+        },
+        {
+          "fnCode": "ACLoadAllTotalPower",
+          "fnName": "Alternating Current Out Power",
+          "fnValue": "480",
+          "fnType": "SENSOR"
+        },
+        {
+          "fnCode": "SetSleepMode",
+          "fnName": "Sleep Mode",
+          "fnValue": "0",
+          "fnType": "SWITCH"
+        }
+      ]
+    }
+  ],
+  "error": null,
+  "code": 0
+}

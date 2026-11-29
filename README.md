@@ -108,7 +108,7 @@ The token grants full access to the account. `gobluetti-login` creates token fil
 c := gobluetti.NewClient(nil, tok)
 c.OnToken = func(tok *gobluetti.Token) { /* persist it */ }
 
-devs, err := c.Devices(ctx) // every station with its states
+devs, err := c.Devices(ctx) // every station with its states (see the note on values below)
 soc, _ := devs[0].State(gobluetti.FnSOC)
 fmt.Println(devs[0].Model, soc.Value, soc.Unit)
 
@@ -157,6 +157,11 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) {
 - `Watch(ctx, func(sn string))` still works and reports only which station changed.
 - `c.DeviceStates(ctx, sn1, sn2)` reads current values for several stations in one request. It
   is lighter than `Devices`, but has no names, options, or units.
+- **Read values from `DeviceStates` or pushes, not from `Devices`.** Since 2026-11-05 the device
+  list answers with `"0"` for every state of a running AP300, while `DeviceStates` and pushes
+  carry real values. The official integration reads the list only during setup. Use `Devices`
+  for names, options, and units. BLUETTI has said it will limit how often `DeviceStates` may be
+  called: call it after a push, not on a short timer.
 
 ## Command line
 

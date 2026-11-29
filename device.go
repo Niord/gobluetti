@@ -84,7 +84,11 @@ func (d *Device) State(code string) (State, bool) {
 	return d.States[i], true
 }
 
-// Devices lists the account's devices with their current states.
+// Devices lists the account's devices with their states: names, types,
+// options, and units. Do not rely on its values: since 2026-11-05 the cloud has
+// answered with "0" for every state of an AP300 while the station runs, and
+// upstream reads this list only during setup. Read values with
+// [Client.DeviceStates] or from pushes ([Client.WatchUpdates]).
 func (c *Client) Devices(ctx context.Context) ([]Device, error) {
 	var list []wireDevice
 	if err := c.call(ctx, http.MethodGet, "/api/bluiotdata/ha/v2/devices", nil, nil, &list); err != nil {
@@ -97,8 +101,9 @@ func (c *Client) Devices(ctx context.Context) ([]Device, error) {
 	return devs, nil
 }
 
-// Device reads the current state of the device with serial number sn. It
-// returns an error matching [ErrDeviceNotFound] when the account has no such device.
+// Device returns the device with serial number sn from [Client.Devices], so
+// its values carry the same caveat. It returns an error matching
+// [ErrDeviceNotFound] when the account has no such device.
 //
 // It reads the device list rather than [Client.DeviceStates], which has no
 // names, options, or units.
