@@ -475,14 +475,14 @@ func TestDeviceStates(t *testing.T) {
 	}
 }
 
-// TestRecordedAP300Replies serves the two REST replies an AP300 account gave on
-// 2026-11-29, scrubbed: the device list with every value "0" while the station
-// was running, and deviceStates with live values (replaced by made-up ones).
-// Zeros decode as zeros; deciding that they are not real is the caller's job.
-func TestRecordedAP300Replies(t *testing.T) {
+// TestRecordedReplies serves two recorded REST replies with identifiers and
+// readings replaced by made-up values: the device list with every value "0"
+// while the station was running, and deviceStates with live values. Zeros
+// decode as zeros; deciding that they are not real is the caller's job.
+func TestRecordedReplies(t *testing.T) {
 	replies := map[string]string{
-		"/api/bluiotdata/ha/v2/devices":      "testdata/rest/devices-ap300-zeros.json",
-		"/api/bluiotdata/ha/v1/deviceStates": "testdata/rest/devicestates-ap300.json",
+		"/api/bluiotdata/ha/v2/devices":      "testdata/rest/devices-zeros.json",
+		"/api/bluiotdata/ha/v1/deviceStates": "testdata/rest/devicestates.json",
 	}
 	_, gwURL := newFakeGateway(t, func(r gatewayRequest) (int, string) {
 		b, err := os.ReadFile(replies[r.path])
@@ -499,8 +499,8 @@ func TestRecordedAP300Replies(t *testing.T) {
 		t.Fatalf("Devices() = %d devices, %v, want 1 device", len(devs), err)
 	}
 	dev := devs[0]
-	if dev.SN != "SN1" || dev.Model != "AP300-AP300" || !dev.Online || !dev.Bound || len(dev.States) != 13 {
-		t.Errorf("Devices() metadata = %+v, want SN1, AP300-AP300, online, bound, 13 states", dev)
+	if dev.SN != "SN1" || dev.Model != "MODEL-MODEL" || !dev.Online || !dev.Bound || len(dev.States) != 13 {
+		t.Errorf("Devices() metadata = %+v, want SN1, MODEL-MODEL, online, bound, 13 states", dev)
 	}
 	for _, s := range dev.States {
 		if s.Value != "0" {
