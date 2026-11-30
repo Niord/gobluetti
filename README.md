@@ -158,9 +158,11 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) {
 - `WatchUpdates` reconnects by itself and never reports a lost connection as an error. Set
   `c.Logger` (a `*slog.Logger`) to see why each websocket session ended and when the next one
   starts. A session that gets no push for 10 minutes is dropped and subscribed again, even if
-  the connection itself stays up. Pushes can stop for hours on the cloud's side: in one such
-  outage the gateway accepted the websocket but never answered the STOMP `CONNECT`. The log then
-  shows `no CONNECTED` about once a minute, and there is nothing the client can do but retry.
+  the connection itself stays up. Pushes can stop for hours on the cloud's side. In one such
+  outage the gateway took up to 2.5 minutes to answer the STOMP `CONNECT`, so `WatchUpdates`
+  waits up to 5 minutes for it (the log says `no CONNECTED` when even that runs out), and then a
+  fresh subscription still got no push while `DeviceStates` reported every power as `0`. There
+  is nothing the client can do then but retry.
 - `c.DeviceStates(ctx, sn1, sn2)` reads current values for several stations in one request. It
   is lighter than `Devices`, but has no names, options, or units.
 - **Read values from `DeviceStates` or pushes, not from `Devices`.** The device list may answer

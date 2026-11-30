@@ -17,7 +17,7 @@ import (
 const (
 	watchPath       = "/api/edgeiotgw/ws-coordination/websocket"
 	connectTimeout  = 30 * time.Second // the websocket dial
-	connectedSteps  = 3                // waiting for CONNECTED: 3x the heartbeat floor (30s)
+	connectedSteps  = 30               // waiting for CONNECTED: 30x the heartbeat floor (5 min); the gateway took up to 158s
 	keepAliveSteps  = 6                // without a requested interval, send heartbeats every 6x the floor (60s, as upstream)
 	silentSteps     = 18               // without announced heartbeats, a session silent for 18x the floor (3 min) is dead
 	noPushSteps     = 60               // a session without a MESSAGE for 60x the floor (10 min) is resubscribed

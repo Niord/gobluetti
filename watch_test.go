@@ -568,3 +568,22 @@ func TestWatchLogAuthRenewal(t *testing.T) {
 		t.Errorf("Watch() log = %q, must not contain a token", out)
 	}
 }
+
+func TestWatchSlowConnected(t *testing.T) {
+	gwURL, attempts := fakeWatchGateway(t, nil, func(_ int, p stompPeer) {
+		p.next()
+		time.Sleep(10 * 20 * time.Millisecond) // 10 steps of the floor: past the old 3-step wait, as the gateway's 86-158 s
+		p.send(connected)
+		p.next()
+		p.send(notify("SN1"))
+		p.next()
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := newWatchClient(gwURL, nil, Token{AccessToken: "acc"}).Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled after the notification", err)
+	}
+	if n := len(attempts()); n != 1 {
+		t.Errorf("Watch() made %d connections for a CONNECTED that came late, want 1", n)
+	}
+}
