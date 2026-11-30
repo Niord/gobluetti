@@ -237,26 +237,51 @@ func TestWatchReconnects(t *testing.T) {
 }
 
 func TestWatchKeepAlive(t *testing.T) {
-	got := make(chan string, 1)
+	// The gateway cuts a websocket the client left silent for 60s, and CONNECTED
+	// can take minutes: newlines must flow before CONNECTED and after heart-beat:0,0.
+	type gap struct {
+		phase string
+		after time.Duration
+	}
+	gaps := make(chan gap, 8)
 	gwURL, _ := fakeWatchGateway(t, nil, func(_ int, p stompPeer) {
 		p.next()
+		readNewlines := func(phase string) {
+			last := time.Now()
+			for range 2 {
+				var msg string
+				if err := websocket.Message.Receive(p.ws, &msg); err != nil || msg != "\n" {
+					t.Errorf("%s: got %q, %v, want a newline heartbeat", phase, msg, err)
+					return
+				}
+				gaps <- gap{phase, time.Since(last)}
+				last = time.Now()
+			}
+		}
+		readNewlines("before CONNECTED")
 		p.send("CONNECTED\nheart-beat:0,0\nuser-name:u42\n\n\x00") // what the BLUETTI gateway sends
-		p.next()
-		var msg string
-		_ = websocket.Message.Receive(p.ws, &msg) // the test checks what arrived
-		got <- msg
+		if s := p.next(); s.command != "SUBSCRIBE" {
+			t.Errorf("after CONNECTED got %+v, want SUBSCRIBE", s)
+		}
+		readNewlines("after heart-beat:0,0")
+		p.send(notify("SN1"))
 		p.next()
 	})
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	go func() {
-		<-got
-		cancel()
-	}()
-	start := time.Now()
-	_ = newWatchClient(gwURL, nil, Token{AccessToken: "acc"}).Watch(ctx, func(string) {}) // ends with ctx
-	if elapsed := time.Since(start); elapsed < keepAliveSteps*20*time.Millisecond {
-		t.Errorf("keep-alive after heart-beat:0,0 came after %v, want about %v", elapsed, keepAliveSteps*20*time.Millisecond)
+	if err := newWatchClient(gwURL, nil, Token{AccessToken: "acc"}).Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled after the notification", err)
+	}
+	close(gaps)
+	n := 0
+	for g := range gaps {
+		n++
+		if g.after > 3*20*time.Millisecond { // one step is 20ms here, 10s in production
+			t.Errorf("%s: heartbeat came %v after the previous frame, want about one step (20ms)", g.phase, g.after)
+		}
+	}
+	if n != 4 {
+		t.Errorf("got %d heartbeats, want 2 before and 2 after CONNECTED", n)
 	}
 }
 

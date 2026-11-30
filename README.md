@@ -160,7 +160,9 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) {
   starts. A session that gets no push for 10 minutes is dropped and subscribed again, even if
   the connection itself stays up. Pushes can stop for hours on the cloud's side. In one such
   outage the gateway took up to 2.5 minutes to answer the STOMP `CONNECT`, so `WatchUpdates`
-  waits up to 5 minutes for it (the log says `no CONNECTED` when even that runs out), and then a
+  waits up to 5 minutes for it (the log says `no CONNECTED` when even that runs out). The gateway
+  also closes a websocket on which the client has sent nothing for 60 seconds, so `WatchUpdates`
+  sends a heartbeat every 10 seconds from `CONNECT` on. In that outage a
   fresh subscription still got no push while `DeviceStates` reported every power as `0`. There
   is nothing the client can do then but retry.
 - `c.DeviceStates(ctx, sn1, sn2)` reads current values for several stations in one request. It

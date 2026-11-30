@@ -118,11 +118,11 @@ SHALL be skipped.
 - **THEN** the callback is not called and the session continues
 
 ### Requirement: Heartbeat
-`Watch` SHALL send STOMP heartbeats (a newline). It sends them at the negotiated interval, or
-every 60 seconds when the server requests none, as upstream does; the BLUETTI gateway announces
-`heart-beat:0,0`. It SHALL treat the connection as lost when nothing, heartbeats included,
-arrives within twice the server's announced send interval, or within 3 minutes if the server
-announces none.
+`Watch` SHALL send STOMP heartbeats (a newline) every 10 seconds, from the moment it sends
+`CONNECT` until the session ends, whatever the server announces: the BLUETTI gateway closes a
+websocket on which the client sent nothing for 60 seconds, and announces `heart-beat:0,0`. It
+SHALL treat the connection as lost when nothing, heartbeats included, arrives within twice the
+server's announced send interval, or within 3 minutes if the server announces none.
 
 #### Scenario: Silent server
 - **WHEN** the server announced heartbeats and then sends nothing for longer than twice that interval
@@ -130,7 +130,11 @@ announces none.
 
 #### Scenario: Gateway without heartbeats
 - **WHEN** the server answers `CONNECTED` with `heart-beat:0,0`
-- **THEN** `Watch` sends a newline every 60 seconds and waits up to 3 minutes for traffic before reconnecting
+- **THEN** `Watch` sends a newline every 10 seconds and waits up to 3 minutes for traffic before reconnecting
+
+#### Scenario: Slow CONNECTED
+- **WHEN** the server has not answered `CONNECT` yet
+- **THEN** `Watch` already sends a newline every 10 seconds
 
 ### Requirement: Reconnect
 After a lost connection, a failed dial, or a non-authentication STOMP `ERROR`, `Watch` SHALL

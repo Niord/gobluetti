@@ -18,7 +18,6 @@ const (
 	watchPath       = "/api/edgeiotgw/ws-coordination/websocket"
 	connectTimeout  = 30 * time.Second // the websocket dial
 	connectedSteps  = 30               // waiting for CONNECTED: 30x the heartbeat floor (5 min); the gateway took up to 158s
-	keepAliveSteps  = 6                // without a requested interval, send heartbeats every 6x the floor (60s, as upstream)
 	silentSteps     = 18               // without announced heartbeats, a session silent for 18x the floor (3 min) is dead
 	noPushSteps     = 60               // a session without a MESSAGE for 60x the floor (10 min) is resubscribed
 	maxBackoffSteps = 30               // the reconnect delay grows to 30x the first one
@@ -152,6 +151,21 @@ func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Upd
 	if err := websocket.Message.Send(conn, connect); err != nil {
 		return false, 0, fmt.Errorf("send CONNECT: %w", err)
 	}
+	// The gateway closes a websocket that the client left silent for 60s, and
+	// CONNECTED can take minutes, so heartbeats start now. The floor is what
+	// CONNECT offers, so it is never slower than a negotiated interval.
+	wg.Go(func() {
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-time.After(c.heartbeat):
+				if websocket.Message.Send(conn, "\n") != nil {
+					return
+				}
+			}
+		}
+	})
 
 	readTimeout := connectedSteps * c.heartbeat
 	noPush := noPushSteps * c.heartbeat
@@ -178,7 +192,7 @@ func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Upd
 			switch f.command {
 			case "CONNECTED":
 				var ok bool
-				if readTimeout, ok = c.subscribe(sessionCtx, conn, f, &wg); !ok {
+				if readTimeout, ok = c.subscribe(conn, f); !ok {
 					return false, pushes, errors.New("subscribe failed")
 				}
 				connected, lastPush = true, time.Now()
@@ -199,32 +213,16 @@ func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Upd
 	}
 }
 
-// subscribe answers CONNECTED: it subscribes to the user's notifications and
-// starts the heartbeat sender on wg, which stops with ctx. It returns the read
-// timeout the server's heartbeat allows, and false if the session cannot go on.
-func (c *Client) subscribe(ctx context.Context, conn *websocket.Conn, connected stompFrame, wg *sync.WaitGroup) (time.Duration, bool) {
+// subscribe answers CONNECTED: it subscribes to the user's notifications. It
+// returns the read timeout the server's heartbeat allows, and false if the
+// session cannot go on.
+func (c *Client) subscribe(conn *websocket.Conn, connected stompFrame) (time.Duration, bool) {
 	user := connected.headers["user-name"]
 	if user == "" || websocket.Message.Send(conn, stompEncode("SUBSCRIBE",
 		"id", "0", "destination", "/ws-subscribe/user/"+user+"/notify", "ack", "auto")) != nil {
 		return 0, false
 	}
-	serverSend, serverReceive := parseHeartBeat(connected.headers["heart-beat"])
-	every := max(serverReceive, c.heartbeat)
-	if serverReceive == 0 {
-		every = keepAliveSteps * c.heartbeat // keeps NATs and proxies from dropping a quiet connection
-	}
-	wg.Go(func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(every):
-				if websocket.Message.Send(conn, "\n") != nil {
-					return
-				}
-			}
-		}
-	})
+	serverSend, _ := parseHeartBeat(connected.headers["heart-beat"])
 	if serverSend == 0 {
 		return silentSteps * c.heartbeat, true
 	}
