@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -73,6 +74,7 @@ func run(ctx context.Context, auth *gobluetti.Auth, gatewayURL string, args []st
 	}
 	client := gobluetti.NewClient(auth, tok)
 	client.GatewayURL = gatewayURL
+	client.Logger = slog.New(slog.NewTextHandler(stderr, nil)) // watch sessions: why each one ended
 	client.OnToken = func(tok *gobluetti.Token) {
 		if err := tokenfile.Save(*tokenPath, tok); err != nil {
 			_, _ = fmt.Fprintf(stderr, "gobluetti: could not save the renewed token: %v\n", err) // the command itself can still succeed

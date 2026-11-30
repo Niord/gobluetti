@@ -3,6 +3,7 @@ package gobluetti
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -15,11 +16,16 @@ import (
 
 const (
 	watchPath       = "/api/edgeiotgw/ws-coordination/websocket"
-	connectTimeout  = 30 * time.Second // dial plus waiting for CONNECTED
+	connectTimeout  = 30 * time.Second // the websocket dial
+	connectedSteps  = 3                // waiting for CONNECTED: 3x the heartbeat floor (30s)
 	keepAliveSteps  = 6                // without a requested interval, send heartbeats every 6x the floor (60s, as upstream)
 	silentSteps     = 18               // without announced heartbeats, a session silent for 18x the floor (3 min) is dead
+	noPushSteps     = 60               // a session without a MESSAGE for 60x the floor (10 min) is resubscribed
 	maxBackoffSteps = 30               // the reconnect delay grows to 30x the first one
 )
+
+// errWatchAuth marks a STOMP ERROR that upstream treats as a token problem.
+var errWatchAuth = errors.New("authentication error")
 
 // MessageRealtimeStatus is the [Update.Type] of the cloud's periodic device
 // reports, which carry readings.
@@ -79,17 +85,22 @@ func (c *Client) Watch(ctx context.Context, onChange func(sn string)) error {
 // one that blocks for minutes makes the session look dead.
 //
 // WatchUpdates keeps a websocket subscription open and reconnects with backoff
-// after any failure. It returns only when ctx is done, or with an error
-// matching [ErrLoginRequired] when the token cannot be renewed.
+// after any failure, and after 10 minutes without a push even when the
+// connection itself looks alive. It returns only when ctx is done, or with an
+// error matching [ErrLoginRequired] when the token cannot be renewed. Set
+// [Client.Logger] to see why sessions end.
 func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error {
 	delay := c.backoff
 	for {
 		tok := c.freshToken(ctx)
-		connected, authFailed := c.watchSession(ctx, tok, onUpdate)
+		connected, pushes, err := c.watchSession(ctx, tok, onUpdate)
 		if ctx.Err() != nil {
 			return fmt.Errorf("gobluetti: watch: %w", ctx.Err())
 		}
-		if authFailed {
+		if errors.Is(err, errWatchAuth) {
+			if c.Logger != nil {
+				c.Logger.WarnContext(ctx, "gobluetti: watch: token rejected, renewing", "err", err)
+			}
 			if _, err := c.renew(ctx, tok); err != nil {
 				return err
 			}
@@ -98,7 +109,10 @@ func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error 
 		if connected {
 			delay = c.backoff
 		}
-		// shortcut: session errors are dropped, add an error callback when callers need to see why Watch reconnects.
+		if c.Logger != nil {
+			c.Logger.InfoContext(ctx, "gobluetti: watch session ended",
+				"err", err, "connected", connected, "pushes", pushes, "retry_in", delay)
+		}
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("gobluetti: watch: %w", ctx.Err())
@@ -109,12 +123,13 @@ func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error 
 }
 
 // watchSession runs one websocket connection until it fails or ctx is done. It
-// reports whether the server accepted the session (CONNECTED) and whether it
-// ended with an authentication error.
-func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Update)) (connected, authFailed bool) {
+// reports whether the server accepted the session (CONNECTED), how many
+// MESSAGE frames arrived, and why the session ended; an authentication ERROR
+// matches errWatchAuth.
+func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Update)) (connected bool, pushes int, err error) {
 	conn, err := c.dialWatch(ctx, tok)
 	if err != nil {
-		return false, false
+		return false, 0, fmt.Errorf("dial: %w", err)
 	}
 
 	sessionCtx, cancel := context.WithCancel(ctx)
@@ -134,33 +149,51 @@ func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Upd
 		"x-app-key", appKey,
 		"x-app-ver", appVersion,
 	)
-	if websocket.Message.Send(conn, connect) != nil {
-		return false, false
+	if err := websocket.Message.Send(conn, connect); err != nil {
+		return false, 0, fmt.Errorf("send CONNECT: %w", err)
 	}
 
-	readTimeout := connectTimeout
+	readTimeout := connectedSteps * c.heartbeat
+	noPush := noPushSteps * c.heartbeat
+	var lastPush time.Time // CONNECTED or the last MESSAGE
 	for {
-		if conn.SetReadDeadline(time.Now().Add(readTimeout)) != nil {
-			return connected, false
+		deadline := time.Now().Add(readTimeout)
+		if pushDue := lastPush.Add(noPush); connected && pushDue.Before(deadline) {
+			deadline = pushDue
+		}
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			return connected, pushes, err
 		}
 		var msg string
-		if websocket.Message.Receive(conn, &msg) != nil {
-			return connected, false
+		if err := websocket.Message.Receive(conn, &msg); err != nil {
+			switch {
+			case !connected:
+				return false, pushes, fmt.Errorf("no CONNECTED: %w", err)
+			case !time.Now().Before(lastPush.Add(noPush)):
+				return true, pushes, fmt.Errorf("no push for %v", noPush)
+			}
+			return true, pushes, fmt.Errorf("read: %w", err)
 		}
 		for _, f := range parseFrames(msg) {
 			switch f.command {
 			case "CONNECTED":
 				var ok bool
 				if readTimeout, ok = c.subscribe(sessionCtx, conn, f, &wg); !ok {
-					return false, false
+					return false, pushes, errors.New("subscribe failed")
 				}
-				connected = true
+				connected, lastPush = true, time.Now()
 			case "MESSAGE":
+				pushes++
+				lastPush = time.Now()
 				if u, ok := parseUpdate(f.body); ok {
 					onUpdate(u)
 				}
 			case "ERROR":
-				return connected, isAuthError(f.headers["message"])
+				msg := f.headers["message"]
+				if isAuthError(msg) {
+					return connected, pushes, fmt.Errorf("server ERROR %s: %w", msg, errWatchAuth)
+				}
+				return connected, pushes, fmt.Errorf("server ERROR %s", msg)
 			}
 		}
 	}

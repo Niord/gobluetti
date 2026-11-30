@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -436,5 +437,134 @@ func TestWatchSilentSession(t *testing.T) {
 	}
 	if gap, want := at[1].Sub(at[0]), silentSteps*20*time.Millisecond; gap < want || gap > 3*want {
 		t.Errorf("reconnect after a silent heart-beat:0,0 session came after %v, want about %v", gap, want)
+	}
+}
+
+// syncBuffer is a log sink that the session goroutine writes and the test reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestWatchNoPush(t *testing.T) {
+	gwURL, attempts := fakeWatchGateway(t, nil, func(n int, p stompPeer) {
+		p.next()
+		if n == 1 {
+			p.send("CONNECTED\nheart-beat:20,0\nuser-name:u42\n\n\x00")
+			p.next()
+			go func() { _ = p.next() }() // drain keep-alives so the client's writes never block
+			for {                        // heartbeats keep the socket busy, but the subscription stays empty
+				if websocket.Message.Send(p.ws, "\n") != nil {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		p.send(connected)
+		p.next()
+		p.send(notify("SN1"))
+		p.next()
+	})
+	var log syncBuffer
+	c := newWatchClient(gwURL, nil, Token{AccessToken: "acc"})
+	c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var got []string
+	err := c.Watch(ctx, func(sn string) {
+		got = append(got, sn)
+		cancel()
+	})
+	if !errors.Is(err, context.Canceled) || !slices.Equal(got, []string{"SN1"}) {
+		t.Fatalf("Watch() = %v with callbacks %v, want context.Canceled after [SN1]", err, got)
+	}
+	at := attempts()
+	if len(at) != 2 {
+		t.Fatalf("Watch() made %d connections, want 2", len(at))
+	}
+	if gap, want := at[1].Sub(at[0]), noPushSteps*20*time.Millisecond; gap < want || gap > 2*want {
+		t.Errorf("reconnect after a session with heartbeats but no push came after %v, want about %v", gap, want)
+	}
+	if line := log.String(); !strings.Contains(line, "no push for") || !strings.Contains(line, "connected=true") {
+		t.Errorf("Watch() log = %q, want a session end with \"no push for\" and connected=true", line)
+	}
+}
+
+func TestWatchLog(t *testing.T) {
+	gwURL, _ := fakeWatchGateway(t, nil, func(n int, p stompPeer) {
+		p.next()
+		if n == 1 {
+			p.next() // CONNECT unanswered, as the gateway did on 2026-11-30
+			return
+		}
+		p.send(connected)
+		p.next()
+		p.send(notify("SN1"))
+		p.next()
+	})
+	var log syncBuffer
+	c := newWatchClient(gwURL, nil, Token{AccessToken: "secret-access", RefreshToken: "secret-refresh"})
+	c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled after the notification", err)
+	}
+	out := log.String()
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 1 || !strings.Contains(out, "level=INFO") || !strings.Contains(out, "no CONNECTED") ||
+		!strings.Contains(out, "connected=false") || !strings.Contains(out, "pushes=0") || !strings.Contains(out, "retry_in=") {
+		t.Errorf("Watch() log = %q, want one INFO line: no CONNECTED, connected=false, pushes=0, retry_in", out)
+	}
+	for _, secret := range []string{"secret-access", "secret-refresh", "u42"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("Watch() log = %q, must not contain %q", out, secret)
+		}
+	}
+}
+
+func TestWatchLogAuthRenewal(t *testing.T) {
+	sso := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"secret-new","expires_in":3600}`)) // the test reads Watch's log
+	}))
+	defer sso.Close()
+	gwURL, _ := fakeWatchGateway(t, nil, func(n int, p stompPeer) {
+		p.next()
+		if n == 1 {
+			p.send("ERROR\nmessage:{\"msgCode\"\\c805,\"message\"\\c\"token expired\"}\n\n\x00")
+			p.next()
+			return
+		}
+		p.send(connected)
+		p.next()
+		p.send(notify("SN1"))
+		p.next()
+	})
+	var log syncBuffer
+	c := newWatchClient(gwURL, &Auth{SSOURL: sso.URL}, Token{AccessToken: "secret-old", RefreshToken: "secret-refresh"})
+	c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled after the notification", err)
+	}
+	out := log.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "805") {
+		t.Errorf("Watch() log = %q, want a WARN line with the msgCode 805 before the renewal", out)
+	}
+	if strings.Contains(out, "secret-") {
+		t.Errorf("Watch() log = %q, must not contain a token", out)
 	}
 }

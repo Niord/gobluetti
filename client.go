@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -82,6 +83,11 @@ type Client struct {
 
 	GatewayURL string       // optional; default: https://gw.bluettipower.com; a token Host wins
 	HTTPClient *http.Client // optional; default: a client with a 15s timeout
+
+	// Logger, when set, receives why each [Client.Watch] session ended, at Info
+	// level, and token renewals after the websocket rejected the token, at Warn
+	// level. Lines never carry tokens. Optional; nil logs nothing.
+	Logger *slog.Logger
 
 	auth *Auth
 
