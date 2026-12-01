@@ -2,6 +2,7 @@ package gobluetti
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -553,7 +554,67 @@ func TestWatchLog(t *testing.T) {
 		!strings.Contains(out, "connected=false") || !strings.Contains(out, "pushes=0") || !strings.Contains(out, "retry_in=") {
 		t.Errorf("Watch() log = %q, want one INFO line: no CONNECTED, connected=false, pushes=0, retry_in", out)
 	}
+	for _, attr := range []string{`heart_beat=""`, `last_frame=""`, "frames=0", "heartbeats=0", "connect_wait=", "since_last_frame="} {
+		if !strings.Contains(out, attr) {
+			t.Errorf("Watch() log = %q, want %s", out, attr)
+		}
+	}
 	for _, secret := range []string{"secret-access", "secret-refresh", "u42"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("Watch() log = %q, must not contain %q", out, secret)
+		}
+	}
+}
+
+func TestWatchLogFrames(t *testing.T) {
+	gwURL, _ := fakeWatchGateway(t, nil, func(n int, p stompPeer) {
+		p.next()
+		if n == 1 {
+			p.send(connected)
+			p.next() // SUBSCRIBE
+			p.send("\n")
+			p.send("\n")
+			p.send(notify("SN1"))
+			return // the gateway closes the websocket
+		}
+		p.send(connected)
+		p.next()
+		p.send(notify("SN2"))
+		p.next()
+	})
+	var log syncBuffer
+	c := newWatchClient(gwURL, nil, Token{AccessToken: "secret-access"})
+	c.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := c.Watch(ctx, func(sn string) {
+		if sn == "SN2" {
+			cancel()
+		}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled after the second session's push", err)
+	}
+	out := log.String()
+	first, _, _ := strings.Cut(out, "\n")
+	var line struct {
+		Connected      bool   `json:"connected"`
+		Pushes         int    `json:"pushes"`
+		HeartBeat      string `json:"heart_beat"`
+		Frames         int    `json:"frames"`
+		Heartbeats     int    `json:"heartbeats"`
+		LastFrame      string `json:"last_frame"`
+		ConnectWait    *int64 `json:"connect_wait"`
+		SinceLastFrame *int64 `json:"since_last_frame"`
+	}
+	if err := json.Unmarshal([]byte(first), &line); err != nil {
+		t.Fatalf("Watch() first log line = %q, not JSON: %v", first, err)
+	}
+	if !line.Connected || line.Pushes != 1 || line.HeartBeat != "0,20" || line.Frames != 4 ||
+		line.Heartbeats != 2 || line.LastFrame != "MESSAGE" || line.ConnectWait == nil || line.SinceLastFrame == nil {
+		t.Errorf("Watch() first session line = %q, want connected, pushes 1, heart_beat 0,20, frames 4, heartbeats 2, last_frame MESSAGE, connect_wait, since_last_frame", first)
+	}
+	for _, secret := range []string{"secret-access", "u42", "destination", "/notify"} {
 		if strings.Contains(out, secret) {
 			t.Errorf("Watch() log = %q, must not contain %q", out, secret)
 		}

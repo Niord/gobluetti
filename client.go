@@ -86,7 +86,10 @@ type Client struct {
 
 	// Logger, when set, receives why each [Client.Watch] session ended, at Info
 	// level, and token renewals after the websocket rejected the token, at Warn
-	// level. Lines never carry tokens. Optional; nil logs nothing.
+	// level. The session line also says how long CONNECTED took, the server's
+	// heart-beat header, how many frames and heartbeats arrived, and what came
+	// last and how long before the end. Lines never carry tokens or the user
+	// id. Optional; nil logs nothing.
 	Logger *slog.Logger
 
 	auth *Auth

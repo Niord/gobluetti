@@ -92,7 +92,7 @@ func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error 
 	delay := c.backoff
 	for {
 		tok := c.freshToken(ctx)
-		connected, pushes, err := c.watchSession(ctx, tok, onUpdate)
+		st, err := c.watchSession(ctx, tok, onUpdate)
 		if ctx.Err() != nil {
 			return fmt.Errorf("gobluetti: watch: %w", ctx.Err())
 		}
@@ -105,12 +105,15 @@ func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error 
 			}
 			continue // reconnect at once with the new token
 		}
-		if connected {
+		if st.connected {
 			delay = c.backoff
 		}
 		if c.Logger != nil {
 			c.Logger.InfoContext(ctx, "gobluetti: watch session ended",
-				"err", err, "connected", connected, "pushes", pushes, "retry_in", delay)
+				"err", err, "connected", st.connected, "pushes", st.pushes, "retry_in", delay,
+				"connect_wait", st.connectWait, "heart_beat", st.heartBeat,
+				"last_frame", st.lastFrame, "since_last_frame", st.sinceLastFrame,
+				"frames", st.frames, "heartbeats", st.heartbeats)
 		}
 		select {
 		case <-ctx.Done():
@@ -121,14 +124,39 @@ func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error 
 	}
 }
 
+// watchStats is what one watch session saw, for the session log.
+type watchStats struct {
+	connected      bool // the server accepted the session (CONNECTED) and the client subscribed
+	pushes         int  // MESSAGE frames
+	frames         int  // every frame received, server heartbeats included
+	heartbeats     int
+	heartBeat      string        // the heart-beat header of CONNECTED as received
+	lastFrame      string        // the command of the last frame received, or "heartbeat"
+	connectWait    time.Duration // from the dial to CONNECTED, or to the end without one
+	sinceLastFrame time.Duration // from the last frame to the end, or from the dial without one
+}
+
 // watchSession runs one websocket connection until it fails or ctx is done. It
-// reports whether the server accepted the session (CONNECTED), how many
-// MESSAGE frames arrived, and why the session ended; an authentication ERROR
+// reports what the session saw and why it ended; an authentication ERROR
 // matches errWatchAuth.
-func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Update)) (connected bool, pushes int, err error) {
+func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Update)) (st watchStats, err error) {
+	var connectedAt, lastFrameAt time.Time
+	start := time.Now()
+	defer func() {
+		end := time.Now()
+		if connectedAt.IsZero() {
+			connectedAt = end
+		}
+		if lastFrameAt.IsZero() {
+			lastFrameAt = start
+		}
+		st.connectWait = connectedAt.Sub(start)
+		st.sinceLastFrame = end.Sub(lastFrameAt)
+	}()
+
 	conn, err := c.dialWatch(ctx, tok)
 	if err != nil {
-		return false, 0, fmt.Errorf("dial: %w", err)
+		return st, fmt.Errorf("dial: %w", err)
 	}
 
 	sessionCtx, cancel := context.WithCancel(ctx)
@@ -149,7 +177,7 @@ func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Upd
 		"x-app-ver", appVersion,
 	)
 	if err := websocket.Message.Send(conn, connect); err != nil {
-		return false, 0, fmt.Errorf("send CONNECT: %w", err)
+		return st, fmt.Errorf("send CONNECT: %w", err)
 	}
 	// The gateway closes a websocket that the client left silent for 60s, and
 	// CONNECTED can take minutes, so heartbeats start now. The floor is what
@@ -172,32 +200,42 @@ func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Upd
 	var lastPush time.Time // CONNECTED or the last MESSAGE
 	for {
 		deadline := time.Now().Add(readTimeout)
-		if pushDue := lastPush.Add(noPush); connected && pushDue.Before(deadline) {
+		if pushDue := lastPush.Add(noPush); st.connected && pushDue.Before(deadline) {
 			deadline = pushDue
 		}
 		if err := conn.SetReadDeadline(deadline); err != nil {
-			return connected, pushes, err
+			return st, err
 		}
 		var msg string
 		if err := websocket.Message.Receive(conn, &msg); err != nil {
 			switch {
-			case !connected:
-				return false, pushes, fmt.Errorf("no CONNECTED: %w", err)
+			case !st.connected:
+				return st, fmt.Errorf("no CONNECTED: %w", err)
 			case !time.Now().Before(lastPush.Add(noPush)):
-				return true, pushes, fmt.Errorf("no push for %v", noPush)
+				return st, fmt.Errorf("no push for %v", noPush)
 			}
-			return true, pushes, fmt.Errorf("read: %w", err)
+			return st, fmt.Errorf("read: %w", err)
 		}
-		for _, f := range parseFrames(msg) {
+		lastFrameAt = time.Now()
+		frames := parseFrames(msg)
+		if len(frames) == 0 { // only newlines: a server heartbeat
+			st.frames++
+			st.heartbeats++
+			st.lastFrame = "heartbeat"
+		}
+		for _, f := range frames {
+			st.frames++
+			st.lastFrame = f.command
 			switch f.command {
 			case "CONNECTED":
+				connectedAt, st.heartBeat = lastFrameAt, f.headers["heart-beat"]
 				var ok bool
 				if readTimeout, ok = c.subscribe(conn, f); !ok {
-					return false, pushes, errors.New("subscribe failed")
+					return st, errors.New("subscribe failed")
 				}
-				connected, lastPush = true, time.Now()
+				st.connected, lastPush = true, time.Now()
 			case "MESSAGE":
-				pushes++
+				st.pushes++
 				lastPush = time.Now()
 				if u, ok := parseUpdate(f.body); ok {
 					onUpdate(u)
@@ -205,9 +243,9 @@ func (c *Client) watchSession(ctx context.Context, tok *Token, onUpdate func(Upd
 			case "ERROR":
 				msg := f.headers["message"]
 				if isAuthError(msg) {
-					return connected, pushes, fmt.Errorf("server ERROR %s: %w", msg, errWatchAuth)
+					return st, fmt.Errorf("server ERROR %s: %w", msg, errWatchAuth)
 				}
-				return connected, pushes, fmt.Errorf("server ERROR %s", msg)
+				return st, fmt.Errorf("server ERROR %s", msg)
 			}
 		}
 	}
