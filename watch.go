@@ -18,7 +18,6 @@ const (
 	watchPath       = "/api/edgeiotgw/ws-coordination/websocket"
 	connectTimeout  = 30 * time.Second // the websocket dial
 	connectedSteps  = 30               // waiting for CONNECTED: 30x the heartbeat floor (5 min); the gateway took up to 158s
-	silentSteps     = 18               // without announced heartbeats, a session silent for 18x the floor (3 min) is dead
 	noPushSteps     = 60               // a session without a MESSAGE for 60x the floor (10 min) is resubscribed
 	maxBackoffSteps = 30               // the reconnect delay grows to 30x the first one
 )
@@ -261,8 +260,8 @@ func (c *Client) subscribe(conn *websocket.Conn, connected stompFrame) (time.Dur
 		return 0, false
 	}
 	serverSend, _ := parseHeartBeat(connected.headers["heart-beat"])
-	if serverSend == 0 {
-		return silentSteps * c.heartbeat, true
+	if serverSend == 0 { // silence is announced, not a fault: only push liveness ends the session
+		return noPushSteps * c.heartbeat, true
 	}
 	return 2 * max(serverSend, c.heartbeat), true
 }

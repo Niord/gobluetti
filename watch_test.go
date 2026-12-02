@@ -442,7 +442,7 @@ func TestWatchSilentSession(t *testing.T) {
 	gwURL, attempts := fakeWatchGateway(t, nil, func(n int, p stompPeer) {
 		p.next()
 		if n == 1 {
-			p.send("CONNECTED\nheart-beat:0,0\nuser-name:u42\n\n\x00") // then nothing, as a dead gateway session
+			p.send("CONNECTED\nheart-beat:0,0\nuser-name:u42\n\n\x00") // then nothing, as a quiet gateway
 			p.next()
 			p.next() // reads keep-alives until the client drops the session
 			return
@@ -452,17 +452,24 @@ func TestWatchSilentSession(t *testing.T) {
 		p.send(notify("SN1"))
 		p.next()
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	var log syncBuffer
+	c := newWatchClient(gwURL, nil, Token{AccessToken: "acc"})
+	c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := newWatchClient(gwURL, nil, Token{AccessToken: "acc"}).Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+	if err := c.Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Watch() error = %v, want context.Canceled after the notification", err)
 	}
 	at := attempts()
-	if len(at) < 2 {
-		t.Fatalf("Watch() made %d connections, want a reconnect after the silence", len(at))
+	if len(at) != 2 {
+		t.Fatalf("Watch() made %d connections, want 2", len(at))
 	}
-	if gap, want := at[1].Sub(at[0]), silentSteps*20*time.Millisecond; gap < want || gap > 3*want {
+	// heart-beat:0,0 announces silence: only the push-liveness rule may end the session.
+	if gap, want := at[1].Sub(at[0]), noPushSteps*20*time.Millisecond; gap < want || gap > 2*want {
 		t.Errorf("reconnect after a silent heart-beat:0,0 session came after %v, want about %v", gap, want)
+	}
+	if line := log.String(); !strings.Contains(line, "no push for") {
+		t.Errorf("Watch() log = %q, want a session end with \"no push for\"", line)
 	}
 }
 
