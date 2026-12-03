@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -91,7 +92,7 @@ func (p stompPeer) send(frame string) {
 }
 
 // fakeWatchGateway runs session for every websocket connection; fail(n) can refuse
-// attempt n (1-based) with HTTP 503 before the upgrade.
+// attempt n (1-based) with HTTP 503 and a "maintenance page" body before the upgrade.
 func fakeWatchGateway(t *testing.T, fail func(n int) bool, session func(n int, p stompPeer)) (url string, attempts func() []time.Time) {
 	t.Helper()
 	var mu sync.Mutex
@@ -112,7 +113,7 @@ func fakeWatchGateway(t *testing.T, fail func(n int) bool, session func(n int, p
 		n := len(times)
 		mu.Unlock()
 		if fail != nil && fail(n) {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			http.Error(w, "maintenance page", http.StatusServiceUnavailable)
 			return
 		}
 		ws.ServeHTTP(w, r)
@@ -678,5 +679,101 @@ func TestWatchSlowConnected(t *testing.T) {
 	}
 	if n := len(attempts()); n != 1 {
 		t.Errorf("Watch() made %d connections for a CONNECTED that came late, want 1", n)
+	}
+}
+
+func TestWatchRejectedUpgrade(t *testing.T) {
+	gwURL, attempts := fakeWatchGateway(t, func(n int) bool { return n == 1 }, func(_ int, p stompPeer) {
+		p.next()
+		p.send(connected)
+		p.next()
+		p.send(notify("SN1"))
+		p.next()
+	})
+	var log syncBuffer
+	c := newWatchClient(gwURL, nil, Token{AccessToken: "acc"})
+	c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled after the second attempt's push", err)
+	}
+	if n := len(attempts()); n != 2 {
+		t.Errorf("Watch() made %d attempts, want 2: a refused upgrade, then a session", n)
+	}
+	out := log.String()
+	if !strings.Contains(out, "HTTP 503 Service Unavailable") || !strings.Contains(out, "connected=false") {
+		t.Errorf("Watch() log = %q, want the refused upgrade as HTTP 503 Service Unavailable with connected=false", out)
+	}
+	if strings.Contains(out, "maintenance") {
+		t.Errorf("Watch() log = %q, must not contain the response body", out)
+	}
+}
+
+// rawGateway accepts TCP connections and hands each one to serve, which owns it.
+func rawGateway(t *testing.T, serve func(net.Conn)) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen() error = %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+func TestWatchTruncatedStatusLine(t *testing.T) {
+	var n atomic.Int32
+	gwURL := rawGateway(t, func(conn net.Conn) {
+		defer func() { _ = conn.Close() }() // the test is over either way
+		n.Add(1)
+		_, _ = conn.Read(make([]byte, 4096)) // the upgrade request
+		_, _ = conn.Write([]byte("HTTP/1.1 50"))
+	})
+	var log syncBuffer
+	c := newWatchClient(gwURL, nil, Token{AccessToken: "acc"})
+	c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if err := c.Watch(ctx, func(string) {}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Watch() error = %v, want context.DeadlineExceeded", err)
+	}
+	if got := n.Load(); got < 2 {
+		t.Errorf("Watch() made %d attempts, want >= 2", got)
+	}
+	out := log.String()
+	if !strings.Contains(out, "dial:") || strings.Contains(out, "upgrade rejected") {
+		t.Errorf("Watch() log = %q, want dial errors without an upgrade status", out)
+	}
+}
+
+func TestWatchCancelDuringUpgrade(t *testing.T) {
+	held := make(chan struct{})
+	gwURL := rawGateway(t, func(conn net.Conn) {
+		defer func() { _ = conn.Close() }() // the test is over either way
+		_, _ = conn.Read(make([]byte, 4096))
+		close(held)
+		<-t.Context().Done() // never answer the upgrade
+	})
+	c := newWatchClient(gwURL, nil, Token{AccessToken: "acc"})
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		<-held
+		cancel()
+	}()
+	start := time.Now()
+	if err := c.Watch(ctx, func(string) {}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Watch() returned %v after cancel during the upgrade, want promptly", d)
 	}
 }

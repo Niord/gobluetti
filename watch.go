@@ -1,10 +1,13 @@
 package gobluetti
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -266,7 +269,9 @@ func (c *Client) subscribe(conn *websocket.Conn, connected stompFrame) (time.Dur
 	return 2 * max(serverSend, c.heartbeat), true
 }
 
-// dialWatch opens the websocket for tok's gateway.
+// dialWatch opens the websocket for tok's gateway. It dials and runs the
+// handshake itself, as [websocket.Config.DialContext] does, to keep the status
+// line of a refused upgrade, which the library drops.
 func (c *Client) dialWatch(ctx context.Context, tok *Token) (*websocket.Conn, error) {
 	base := c.apiBase(tok)
 	wsURL, err := watchURL(base)
@@ -279,7 +284,67 @@ func (c *Client) dialWatch(ctx context.Context, tok *Token) (*websocket.Conn, er
 	}
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	return cfg.DialContext(ctx)
+
+	addr := cfg.Location.Host
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		addr = net.JoinHostPort(addr, map[string]string{"ws": "80", "wss": "443"}[cfg.Location.Scheme])
+	}
+	var conn net.Conn
+	if cfg.Location.Scheme == "wss" {
+		conn, err = (&tls.Dialer{}).DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return nil, &websocket.DialError{Config: cfg, Err: err}
+	}
+
+	// The handshake takes no context: a done ctx unblocks it through the deadline.
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
+	sc := &statusLineConn{Conn: conn}
+	ws, err := websocket.NewClient(cfg, sc)
+	if !stop() && err == nil { // ctx ended just as the handshake finished: the deadline is spoiled
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = conn.Close() // the error that matters is err
+		if status := sc.status(); status != "" && errors.Is(err, websocket.ErrBadStatus) {
+			return nil, fmt.Errorf("websocket upgrade rejected: HTTP %s: %w", status, err)
+		}
+		return nil, &websocket.DialError{Config: cfg, Err: err}
+	}
+	return ws, nil
+}
+
+// statusLineConn keeps the first line the server sends, at most 128 bytes of
+// it: the HTTP status line of the handshake. Nothing after it is kept.
+type statusLineConn struct {
+	net.Conn
+	line []byte
+	done bool
+}
+
+func (c *statusLineConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if !c.done {
+		c.line = append(c.line, p[:min(n, 128-len(c.line))]...)
+		c.done = len(c.line) == 128 || bytes.IndexByte(c.line, '\n') >= 0
+	}
+	return n, err
+}
+
+// status returns the code and reason phrase of a complete status line, such
+// as "503 Service Unavailable", or "" when there is none.
+func (c *statusLineConn) status() string {
+	line, _, ok := bytes.Cut(c.line, []byte("\n"))
+	proto, status, found := strings.Cut(strings.TrimSuffix(string(line), "\r"), " ")
+	if !ok || !found || !strings.HasPrefix(proto, "HTTP/") || len(status) < 3 || (len(status) > 3 && status[3] != ' ') {
+		return ""
+	}
+	if _, err := strconv.Atoi(status[:3]); err != nil {
+		return ""
+	}
+	return status
 }
 
 // parseUpdate reads a notification body. It reports false when the body has
