@@ -2,7 +2,8 @@
 
 [🇬🇧 English](./README.md) | [🇺🇦 Українська](./README_uk.md)
 
-A Go library for monitoring and controlling BLUETTI power stations through the BLUETTI cloud.
+A Go library for monitoring and controlling BLUETTI power stations through the BLUETTI cloud,
+and for reading them locally over Modbus TCP.
 
 It is a Go port of the cloud part of the official
 [BLUETTI Home Assistant integration](https://github.com/bluetti-official/bluetti-home-assistant),
@@ -14,9 +15,10 @@ without any Home Assistant dependencies. This is an unofficial project, not affi
 
 ## Scope
 
-- **Cloud only.** The library talks to the BLUETTI cloud with your BLUETTI account
+- **Cloud.** The library talks to the BLUETTI cloud with your BLUETTI account
   (OAuth2). It needs internet access, and the station must be online in the BLUETTI app.
 - **Bluetooth only for legacy stations,** in a separate module (see below).
+- **Local Modbus TCP, read only,** for stations that serve it, in the package `modbus` (see below).
 - Supported stations are the ones marked "Cloud Control" in the
   [upstream support table](https://github.com/bluetti-official/bluetti-home-assistant#-power-station-support-list),
   for example AC300 and Apex 300 (AP300).
@@ -53,6 +55,87 @@ does that in a closed native library that it downloads at runtime, built for Lin
 only. Community re-implementations depend on keys extracted from the BLUETTI app. We do not ship
 those keys or tie the library to a binary blob, so encrypted models are supported through the
 cloud only. For them, look at [bluetti-bt-lib](https://github.com/Patrick762/bluetti-bt-lib) (Python).
+
+## Local Modbus TCP
+
+The package `github.com/Niord/gobluetti/modbus` reads stations over their **local Modbus TCP
+server**: no cloud, no account, and it keeps working when the BLUETTI cloud does not. It only
+reads. The register maps are those of
+[bluetti-registers](https://github.com/bluetti-community/bluetti-registers) release 0.0.83 (MIT),
+embedded in the package, and the per-model behavior owners found on real units is ported from
+[bluetti-modbus](https://github.com/bluetti-community/bluetti-modbus) (MIT).
+
+| Model id | Products | Modbus TCP since IoT firmware | Battery packs |
+|---|---|---|---|
+| `ac200l` | AC200L, AC200PL | 9041.15 | — |
+| `ac240` | AC240, AC240P | 9041.17 | — |
+| `ac300` | AC300 | 9041.17 | — |
+| `ac500` | AC500 | 9041.17 | — |
+| `balco260` | Balco 260 | 50012.01.17 | packs 2–6 |
+| `balco500` | Balco 500 | 50012.01.17 | packs 2–6 |
+| `balcotrans` | Balco Transfer Hub | 30052.01.17 | — |
+| `ep2000` | EP2000 | 9052.30, with VPP enabled | — |
+| `ep500p` | EP500Pro | 9041.17 | — |
+| `fp` | FridgePower | 10010.01.12 | packs 1–6 |
+| `pa030` | Apex 300 | 8026.14 | — |
+| `smeter` | S Meter | 30051.01.06 | — |
+
+Readings are named as in the register maps, for example `ac_o_p_total` (AC output power, W) or
+`b_soc_total` (battery percent). A read returns every field of the model, or only the ones you
+name.
+
+### Turning Modbus TCP on
+
+The server is off by default. Open the station's own web page (`http://<station IP>`; the IP is
+on the network page of the BLUETTI app), sign in as `admin` with the station's Bluetooth password
+from the app (blank if you never set one), then **Settings → Modbus TCP**: Enable on, port 502,
+**Crypt Enable off** (the encrypted mode is not supported), and save. Give the station a fixed IP
+in your router. On an EP2000 port 502 opens when VPP is enabled in the BLUETTI app instead. On an
+Apex 300 with IoT 8026.14, the page may be reachable only through the station's own Wi-Fi access
+point (`192.168.8.1`).
+
+**The Modbus TCP server has no authentication.** Once it is on, anything on your local network
+can read the station and switch its outputs. Set a password for the web page in the app, and do
+not put the station on a guest or untrusted network.
+
+### Use
+
+```go
+conn, err := modbus.Dial(ctx, "192.168.1.50", "pa030") // host or host:port; the model from the table
+if err != nil {
+	return err
+}
+defer conn.Close()
+
+rs, err := conn.Read(ctx, "ac_o_p_total", "b_soc_total") // no names: every field
+for _, r := range rs {
+	fmt.Println(r.Name, r.Value, r.Text, r.Unit) // ac_o_p_total 527  W
+}
+```
+
+```bash
+go install github.com/Niord/gobluetti/cmd/gobluetti-modbus@latest
+gobluetti-modbus models                                   # ids and products
+gobluetti-modbus pa030 192.168.1.50                       # every field, serial numbers left out
+gobluetti-modbus -fields ac_o_p_total,b_soc_total pa030 192.168.1.50
+gobluetti-modbus -pack 2 balco260 192.168.1.60            # one battery pack
+```
+
+- Keep one connection per station and poll it, at about 15 seconds; some stations accept only
+  one client at a time. A full read is up to about 70 requests on models that must be read field
+  by field, so name the fields you poll often.
+- A failed request closes the connection, and the library never retries or reconnects by itself.
+  Dial again, but not in a tight loop: rapid reconnects have exhausted a station's sockets.
+- Battery packs are read one at a time where their addresses are confirmed (table above). On
+  other models the library refuses the request without sending it: a request to an unexpected
+  unit id stops Modbus TCP on the AC500 until a restart. On an Apex 300 the expansion packs are
+  not served over Modbus TCP at all.
+- The maps are community work, checked on a few units per model. Known differences from
+  BLUETTI's own register list are tracked in
+  [bluetti-modbus-tcp-slave](https://github.com/bluetti-official/bluetti-modbus-tcp-slave/issues)
+  (for example on the EP2000: grid power sign, pack temperature, energy totals that read 0). On the
+  Apex 300 `d_num_battery_packs` reads 0, and on the Apex 300 and the EP2000 the time-to-full and
+  time-to-empty registers carry the same value.
 
 ## Requirements
 
@@ -197,4 +280,5 @@ power to everything plugged into it.
 ## License
 
 [MIT](./LICENSE). Includes code ported from the BLUETTI Home Assistant integration, Copyright (c) 2025 Bluetti,
-and from bluetti_mqtt, Copyright 2022 Stephen Augenstein.
+and from bluetti_mqtt, Copyright 2022 Stephen Augenstein. The package `modbus` embeds the register maps of
+bluetti-registers and ports rules from bluetti-modbus, Copyright (c) 2026 Patrick762 and bluetti-community contributors.
