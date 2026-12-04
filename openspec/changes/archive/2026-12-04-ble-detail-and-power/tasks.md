@@ -49,7 +49,8 @@
   - Deviations from pull request #1: archived change left untouched (new change instead); register 3061 named as the screen's sleep (`ScreenSleep`, CLI `screen`); three reads instead of four; unit suffix on `BatteryVoltageV`; spec firmware example uses a realistic `4008.05`; no claim about generation reading 0.
   - Real station: state, screen sleep, and power off checked on an AC200MAX by the owner (6.1–6.3); what `power off` prints (echo or timeout) was not observed.
 - [x] 7.2 Commit with a `Co-authored-by` trailer for the pull request #1 author (from its commit), after the user approves the commit
-- [ ] 7.3 Draft the English comment for pull request #1 (thanks, what was reused, why not merged as is: archived change edited, 3061 is the screen, unverified power off, read pattern) and post it and close the pull request only after the user approves the text
+- [x] 7.3 Draft the English comment for pull request #1 (thanks, what was reused, why not merged as is: archived change edited, 3061 is the screen, unverified power off, read pattern) and post it and close the pull request only after the user approves the text
+  - 2026-12-04: the owner posted the comment and closed pull request #1.
 
 ## Workflow follow-up
 
