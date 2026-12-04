@@ -2,7 +2,8 @@
 
 ## Purpose
 Gives people a command-line tool, `gobluetti-ble`, to find legacy BLUETTI stations nearby, read
-their state and battery packs, and switch their AC and DC outputs over BLE.
+their state and battery packs, switch their AC and DC outputs, set the screen sleep, and power
+them off over BLE.
 
 ## Requirements
 

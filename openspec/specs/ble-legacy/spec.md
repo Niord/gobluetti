@@ -2,8 +2,8 @@
 
 ## Purpose
 Lets Go programs find legacy BLUETTI power stations nearby (AC200M family, including the AC200MAX),
-read their state and per-battery-pack data, and switch their AC and DC outputs locally, over plain
-Modbus RTU on Bluetooth Low Energy, without the cloud.
+read their state and per-battery-pack data, switch their AC and DC outputs, set the screen sleep,
+and power them off locally, over plain Modbus RTU on Bluetooth Low Energy, without the cloud.
 
 ## Requirements
 

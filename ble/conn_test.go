@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -128,9 +129,14 @@ func TestStateDecoding(t *testing.T) {
 		10: 0x4143, 11: 0x3230, 12: 0x304D,
 		// Serial 2235000000001 = 0x0000_0208_6061_8E01, least significant word first.
 		17: 0x8E01, 18: 0x6061, 19: 0x0208, 20: 0x0000,
-		36: 120, 37: 0x01F4, 38: 300, 39: 45,
+		// ARM 400805 = 6<<16 + 7589, DSP 400508 = 6<<16 + 7292: "4008.05", "4005.08".
+		23: 7589, 24: 6, 25: 7292, 26: 6,
+		36: 120, 37: 0x01F4, 38: 300, 39: 45, 41: 100,
 		43: 0x0055, 48: 1, 49: 0,
-		91: 2,
+		70: 1, 71: 230, 72: 20, 73: 300, 74: 500,
+		86: 48, 87: 1200, 88: 250,
+		91: 2, 92: 5324,
+		3061: 5,
 	}
 	s := newFakeStation(t, regs)
 
@@ -141,18 +147,62 @@ func TestStateDecoding(t *testing.T) {
 	want := State{
 		DeviceType: "AC200M", Serial: 2235000000001,
 		DCInputW: 120, ACInputW: 500, ACOutputW: 300, DCOutputW: 45,
-		BatteryPercent: 85, PackSlots: 2,
-		ACOutputOn: true, DCOutputOn: false,
+		PowerGenerationKWh: 10,
+		BatteryPercent:     85, BatteryVoltageV: 53.24, PackSlots: 2,
+		ARMVersion: "4008.05", DSPVersion: "4005.08",
+		ACMode: ACInverter, ACVoltageV: 230, ACCurrentA: 2, ACInverterW: 300, ACFrequencyHz: 50,
+		DCInputVoltageV: 48, DCInputMeasuredW: 120, DCInputCurrentA: 2.5,
+		ScreenSleep: ScreenSleepNever,
+		ACOutputOn:  true, DCOutputOn: false,
 	}
 	if got != want {
 		t.Errorf("State() = %+v, want %+v", got, want)
 	}
 	wantFrames := [][]byte{
-		{0x01, 0x03, 0x00, 0x0A, 0x00, 0x28, 0x65, 0xD6},    // 10-49, from an independent CRC
-		withCRC([]byte{0x01, 0x03, 0x00, 0x5B, 0x00, 0x01}), // 91
+		{0x01, 0x03, 0x00, 0x0A, 0x00, 0x28, 0x65, 0xD6}, // 10-49, from an independent CRC
+		{0x01, 0x03, 0x00, 0x46, 0x00, 0x17, 0xE4, 0x11}, // 70-92
+		{0x01, 0x03, 0x0B, 0xF5, 0x00, 0x01, 0x96, 0x1C}, // 3061
 	}
 	if !reflect.DeepEqual(s.frames, wantFrames) {
 		t.Errorf("State() frames = % x, want % x", s.frames, wantFrames)
+	}
+}
+
+func TestStateDetailException(t *testing.T) {
+	s := newFakeStation(t, nil)
+	s.answer = func(p []byte) []byte {
+		if binary.BigEndian.Uint16(p[2:4]) == 70 {
+			return withCRC([]byte{0x01, 0x83, 0x02})
+		}
+		return s.modbus(p)
+	}
+	_, err := s.conn.State(t.Context())
+	if merr, ok := errors.AsType[*ModbusError](err); !ok || merr.Code != 2 {
+		t.Errorf("State() with registers 70-92 refused: error = %v, want a *ModbusError with code 2", err)
+	}
+}
+
+func TestEnumStrings(t *testing.T) {
+	tests := []struct {
+		v    fmt.Stringer
+		want string
+	}{
+		{ACStop, "stop"},
+		{ACInverter, "inverter"},
+		{ACBypassC, "bypass-c"},
+		{ACBypassD, "bypass-d"},
+		{ACLoadMatch, "load-match"},
+		{ACMode(9), "9"},
+		{ScreenSleep30s, "30s"},
+		{ScreenSleep1m, "1m"},
+		{ScreenSleep5m, "5m"},
+		{ScreenSleepNever, "never"},
+		{ScreenSleep(1), "1"},
+	}
+	for _, tt := range tests {
+		if got := tt.v.String(); got != tt.want {
+			t.Errorf("%T(%d).String() = %q, want %q", tt.v, tt.v, got, tt.want)
+		}
 	}
 }
 
@@ -262,6 +312,18 @@ func TestOutputs(t *testing.T) {
 			wantFrame: []byte{0x01, 0x06, 0x0B, 0xC0, 0x00, 0x01, 0x4A, 0x12},
 			wantReg:   3008, wantValue: 1,
 		},
+		{
+			name:      "power off",
+			set:       func(c *Conn, ctx context.Context) error { return c.PowerOff(ctx) },
+			wantFrame: []byte{0x01, 0x06, 0x0B, 0xF4, 0x00, 0x01, 0x0B, 0xDC},
+			wantReg:   3060, wantValue: 1,
+		},
+		{
+			name:      "screen 30s",
+			set:       func(c *Conn, ctx context.Context) error { return c.SetScreenSleep(ctx, ScreenSleep30s) },
+			wantFrame: []byte{0x01, 0x06, 0x0B, 0xF5, 0x00, 0x02, 0x1A, 0x1D},
+			wantReg:   3061, wantValue: 2,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -277,6 +339,36 @@ func TestOutputs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScreenSleepRejected(t *testing.T) {
+	for _, v := range []ScreenSleep{1, 6} {
+		s := newFakeStation(t, nil)
+		if err := s.conn.SetScreenSleep(t.Context(), v); err == nil {
+			t.Errorf("SetScreenSleep(%d) error = nil, want an error", v)
+		}
+		if got := s.frameCount(); got != 0 {
+			t.Errorf("SetScreenSleep(%d) wrote %d frames, want 0", v, got)
+		}
+	}
+}
+
+func TestPowerOffNoResponse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newFakeStation(t, nil)
+		s.silent = true
+
+		start := time.Now()
+		if err := s.conn.PowerOff(t.Context()); !errors.Is(err, errTimeout) {
+			t.Errorf("PowerOff() with no answer: error = %v, want %v", err, errTimeout)
+		}
+		if elapsed := time.Since(start); elapsed != 5*time.Second {
+			t.Errorf("PowerOff() with no answer returned after %v, want 5s", elapsed)
+		}
+		if got := s.frameCount(); got != 1 {
+			t.Errorf("PowerOff() with no answer wrote %d frames, want 1 (no retry)", got)
+		}
+	})
 }
 
 func TestOutputEchoMismatch(t *testing.T) {
@@ -371,8 +463,8 @@ func TestConcurrentRequests(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if got := s.frameCount(); got != 8 {
-			t.Errorf("4 concurrent State() calls wrote %d frames, want 8", got)
+		if got := s.frameCount(); got != 12 {
+			t.Errorf("4 concurrent State() calls wrote %d frames, want 12", got)
 		}
 	})
 }

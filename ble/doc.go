@@ -18,5 +18,6 @@
 //	state, err := conn.State(ctx)
 //
 // SetACOutput and SetDCOutput switch real outputs: whatever is plugged in
-// loses or gains power.
+// loses or gains power. PowerOff shuts the whole station down. SetScreenSleep
+// sets when the screen turns off and switches no power.
 package ble
