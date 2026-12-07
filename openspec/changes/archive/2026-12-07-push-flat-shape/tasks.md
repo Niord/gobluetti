@@ -49,4 +49,4 @@
 
 - No check against a real account is planned; if the user wants one, it is a read-only `watch`
   run on a flat-shape account, done together with the user and reported as such.
-- Archive the change with `openspec-archive-change` after review.
+- Archived 2026-12-07; the delta spec is synced into `openspec/specs/cloud-watch/spec.md`.
