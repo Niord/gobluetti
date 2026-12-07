@@ -350,21 +350,30 @@ func (c *statusLineConn) status() string {
 // parseUpdate reads a notification body. It reports false when the body has
 // no serial number. Each part is decoded on its own, so a malformed part loses
 // only itself.
+//
+// The cloud sends deviceSn, messageType and payload either under data.message
+// (nested) or directly in data (flat); some accounts get the flat shape
+// (bluetti-official/bluetti-home-assistant issue #171 and PR #219, and the
+// community fork's models.py at 8966372). All three parts come from one shape:
+// the nested one when it names a device, the flat one otherwise.
 func parseUpdate(body string) (Update, bool) {
 	var doc struct {
-		Data struct {
-			Message map[string]json.RawMessage `json:"message"`
-		} `json:"data"`
+		Data map[string]json.RawMessage `json:"data"`
 	}
-	_ = json.Unmarshal([]byte(body), &doc) // a malformed body has no message
+	_ = json.Unmarshal([]byte(body), &doc) // a malformed body has no data
+	var nested map[string]json.RawMessage
+	_ = json.Unmarshal(doc.Data["message"], &nested) // not an object: nil
 	var u Update
-	if json.Unmarshal(doc.Data.Message["deviceSn"], &u.SN) != nil || u.SN == "" {
+	parts := doc.Data
+	if json.Unmarshal(nested["deviceSn"], &u.SN) == nil && u.SN != "" {
+		parts = nested
+	} else if json.Unmarshal(parts["deviceSn"], &u.SN) != nil || u.SN == "" {
 		return Update{}, false
 	}
-	_ = json.Unmarshal(doc.Data.Message["messageType"], &u.Type) // no type: ""
+	_ = json.Unmarshal(parts["messageType"], &u.Type) // no type: ""
 
 	var payload map[string]json.RawMessage
-	_ = json.Unmarshal(doc.Data.Message["payload"], &payload) // not an object: no readings
+	_ = json.Unmarshal(parts["payload"], &payload) // not an object: no readings
 	var stamp string
 	if json.Unmarshal(payload["timestamp"], &stamp) == nil {
 		u.Time, _ = time.ParseInLocation(time.DateTime, stamp, pushTimeZone) // unparseable: zero

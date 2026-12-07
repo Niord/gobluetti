@@ -166,22 +166,25 @@ func TestWatchSession(t *testing.T) {
 		p.send(notify("SN1"))
 		p.send("MESSAGE\n\nnot json\x00")
 		p.send(notify("SN2"))
+		// the flat shape: deviceSn directly in data
+		p.send("MESSAGE\ndestination:/ws-subscribe/user/u42/notify\n\n{\"message\":\"OK\",\"data\":{\"deviceSn\":\"SN3\"}}\x00")
 		p.next() // wait until the client goes away
 	})
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	var got []string
 	err := newWatchClient(gwURL, nil, Token{AccessToken: "acc"}).Watch(ctx, func(sn string) {
 		got = append(got, sn)
-		if sn == "SN2" {
+		if sn == "SN3" {
 			cancel()
 		}
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Watch() after cancel error = %v, want context.Canceled", err)
 	}
-	if !slices.Equal(got, []string{"SN1", "SN2"}) {
-		t.Errorf("Watch() callbacks = %v, want [SN1 SN2]", got)
+	if !slices.Equal(got, []string{"SN1", "SN2", "SN3"}) {
+		t.Errorf("Watch() callbacks = %v, want [SN1 SN2 SN3]", got)
 	}
 }
 

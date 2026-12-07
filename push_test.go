@@ -141,7 +141,44 @@ func TestParseUpdate(t *testing.T) {
 		{name: "data is null", body: `{"data":null}`},
 		{name: "data is a string", body: `{"data":"a string"}`},
 		{name: "message is a string", body: `{"data":{"message":"a string"}}`},
-		{name: "old flat shape", body: `{"data":{"deviceSn":"SN1"}}`},
+		{
+			name:   "flat serial number only",
+			body:   `{"message":"OK","data":{"deviceSn":"SN1"}}`,
+			want:   Update{SN: "SN1"},
+			wantOK: true,
+		},
+		{
+			name: "flat realtime push",
+			body: `{"message":"OK","data":{"deviceSn":"SN1","messageType":"DEVICE_REALTIME_STATUS",
+				"payload":{"timestamp":"2026-01-15 20:00:00","batterySoc":"80"}}}`,
+			want: Update{
+				SN: "SN1", Type: MessageRealtimeStatus, Time: time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC),
+				Values: map[string]string{FnSOC: "80"}, Fields: map[string]string{"batterySoc": "80"},
+			},
+			wantOK: true,
+		},
+		{
+			name:   "nested serial number wins over flat",
+			body:   `{"data":{"deviceSn":"SN2","message":{"deviceSn":"SN1"}}}`,
+			want:   Update{SN: "SN1"},
+			wantOK: true,
+		},
+		{
+			name: "parts not mixed across shapes",
+			body: `{"data":{"payload":{"batterySoc":"10"},
+				"message":{"deviceSn":"SN1","messageType":"DEVICE_REALTIME_STATUS"}}}`,
+			want:   Update{SN: "SN1", Type: MessageRealtimeStatus},
+			wantOK: true,
+		},
+		{
+			name: "nested without serial number falls back to flat",
+			body: `{"data":{"deviceSn":"SN1","messageType":"SOMETHING_ELSE",
+				"message":{"messageType":"DEVICE_REALTIME_STATUS","payload":{"batterySoc":"10"}}}}`,
+			want:   Update{SN: "SN1", Type: "SOMETHING_ELSE"},
+			wantOK: true,
+		},
+		{name: "flat serial number is a number", body: `{"data":{"deviceSn":42}}`},
+		{name: "flat empty serial number", body: `{"data":{"deviceSn":""}}`},
 		{name: "serial number is a number", body: `{"data":{"message":{"deviceSn":42}}}`},
 		{name: "empty serial number", body: `{"data":{"message":{"deviceSn":""}}}`},
 		{name: "top level is an array", body: `[]`},
@@ -157,11 +194,43 @@ func TestParseUpdate(t *testing.T) {
 	}
 }
 
+// TestParseUpdateFlatShape moves the message of a recorded push into data, as
+// the flat shape has it, and requires the update the nested original gives.
+func TestParseUpdateFlatShape(t *testing.T) {
+	for _, name := range []string{"realtime-main", "realtime-pack"} {
+		nested := readPush(t, name)
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(nested), &doc); err != nil {
+			t.Fatalf("fixture %s: %v", name, err)
+		}
+		data, _ := doc["data"].(map[string]any)
+		message, _ := data["message"].(map[string]any)
+		if len(message) == 0 {
+			t.Fatalf("fixture %s: no data.message object", name)
+		}
+		delete(data, "message")
+		maps.Copy(data, message)
+		b, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		flat := string(b)
+
+		want, _ := parseUpdate(nested)
+		got, ok := parseUpdate(flat)
+		if !ok || got.SN != want.SN || got.Type != want.Type || !got.Time.Equal(want.Time) ||
+			!maps.Equal(got.Values, want.Values) || !maps.Equal(got.Fields, want.Fields) {
+			t.Errorf("parseUpdate(flat %s) =\n%+v, %t\nwant the nested update\n%+v, true", name, got, ok, want)
+		}
+	}
+}
+
 func FuzzParseUpdate(f *testing.F) {
 	for _, body := range []string{
 		`{"data":{"message":{"deviceSn":"SN1"}}}`,
 		`{"data":{"message":{"deviceSn":"SN1","messageType":"DEVICE_REALTIME_STATUS","payload":{"batterySoc":62,"x":null}}}}`,
 		`{"data":{"message":"a string"}}`,
+		`{"message":"OK","data":{"deviceSn":"SN1","messageType":"DEVICE_REALTIME_STATUS","payload":{"batterySoc":"80"}}}`,
 		`not json`,
 	} {
 		f.Add(body)
