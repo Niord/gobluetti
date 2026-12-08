@@ -239,6 +239,9 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) {
 - `u.Values` holds readings by function code: SOC, grid, AC, PV and DC power, the AC output
   switch, and the battery time left. `u.Fields` holds every reading under the cloud's own
   names, for example `batteryVoltage`. `u.Time` is when the station reported.
+- A push can arrive up to about 20 seconds after its own `u.Time`, after `DeviceStates` already
+  answered with a newer reading, and its `batterySoc` often trails the SOC `DeviceStates` reports.
+  If you mix both sources, compare times before a push overwrites a value.
 - The callback runs on the goroutine that reads the websocket, one push at a time. **Return
   quickly**: hand the update to your own goroutine and do REST calls there. A callback that
   blocks delays every later push.
@@ -256,7 +259,11 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) {
   fresh subscription still got no push while `DeviceStates` reported every power as `0`. There
   is nothing the client can do then but retry.
 - `c.DeviceStates(ctx, sn1, sn2)` reads current values for several stations in one request. It
-  is lighter than `Devices`, but has no names, options, or units.
+  is lighter than `Devices`, but has no names, options, or units. Since late November 2026 it
+  has been reported to answer `msgCode` 0 with powers at `0` for running stations on several
+  models while the BLUETTI app shows live values
+  ([bluetti-home-assistant#221](https://github.com/bluetti-official/bluetti-home-assistant/issues/221)).
+  A `0` W reading is not proof that the station is idle.
 - **Read values from `DeviceStates` or pushes, not from `Devices`.** The device list may answer
   with `"0"` for every state of a running station, while `DeviceStates` and pushes carry real
   values. The official integration reads the list only during setup. Use `Devices`
