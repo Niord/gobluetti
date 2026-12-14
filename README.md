@@ -213,7 +213,11 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) { // blocks; called for every
   `gobluetti device <sn>` to see what your station reports.
 - The client renews the token by itself and calls `OnToken` with every new one. **Persist it**:
   BLUETTI rotates refresh tokens, so the old token stops working. When renewal is impossible,
-  calls fail with `ErrLoginRequired`: log in again.
+  calls fail with `ErrLoginRequired`: log in again. That happens only when the token has no
+  refresh token, when the sign-in server refuses the refresh, or when the cloud rejects the new
+  token too. If the sign-in server is down, slow, or rate-limiting (a network error, HTTP 408,
+  429 or 5xx), the call fails with that error instead: try again later. `WatchUpdates` retries on
+  its own.
 - **Bind each device once** with `c.Bind(ctx, sn)` (or `gobluetti bind <sn>`), as the official
   integration does during setup. Until then commands fail with `msgCode 403` ("device does not
   belong to the current user"), even though the device list shows the device.

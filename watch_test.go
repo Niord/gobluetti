@@ -325,32 +325,46 @@ func TestWatchBackoff(t *testing.T) {
 }
 
 func TestWatchAuthError(t *testing.T) {
+	const renewed = `{"access_token":"new","expires_in":3600}`
 	tests := []struct {
-		name      string
-		msgCode   int
-		ssoStatus int
-		ssoBody   string
-		wantLogin bool
+		name           string
+		msgCode        int
+		ssoFirstStatus int // the status of the first refresh answer; 0 means ssoStatus
+		ssoStatus      int
+		ssoBody        string
+		wantLogin      bool
+		wantAuths      []string // the token of every CONNECT
 	}{
-		{name: "805 renewed", msgCode: 805, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new","expires_in":3600}`},
-		{name: "800 renewed", msgCode: 800, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new","expires_in":3600}`},
+		{name: "805 renewed", msgCode: 805, ssoStatus: http.StatusOK, ssoBody: renewed, wantAuths: []string{"old", "new"}},
+		{name: "800 renewed", msgCode: 800, ssoStatus: http.StatusOK, ssoBody: renewed, wantAuths: []string{"old", "new"}},
+		{name: "801 renewed", msgCode: 801, ssoStatus: http.StatusOK, ssoBody: renewed, wantAuths: []string{"old", "new"}},
+		{name: "803 renewed", msgCode: 803, ssoStatus: http.StatusOK, ssoBody: renewed, wantAuths: []string{"old", "new"}},
 		{name: "refresh rejected", msgCode: 805, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantLogin: true},
+		{
+			name: "sign-in server unavailable", msgCode: 805, ssoFirstStatus: http.StatusServiceUnavailable,
+			ssoStatus: http.StatusOK, ssoBody: renewed, wantAuths: []string{"old", "old", "new"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			var refreshes atomic.Int32
 			sso := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if refreshes.Add(1) == 1 && tt.ssoFirstStatus != 0 {
+					w.WriteHeader(tt.ssoFirstStatus)
+					return
+				}
 				w.WriteHeader(tt.ssoStatus)
 				_, _ = w.Write([]byte(tt.ssoBody)) // the test reads Watch's result
 			}))
 			defer sso.Close()
 			var auths []string
 			var mu sync.Mutex
-			gwURL, _ := fakeWatchGateway(t, nil, func(n int, p stompPeer) {
+			gwURL, _ := fakeWatchGateway(t, nil, func(_ int, p stompPeer) {
 				c := p.next()
 				mu.Lock()
 				auths = append(auths, c.headers["Authorization"])
 				mu.Unlock()
-				if n == 1 {
+				if c.headers["Authorization"] == "old" {
 					p.send(fmt.Sprintf("ERROR\nmessage:{\"msgCode\"\\c%d,\"message\"\\c\"token expired\"}\n\n\x00", tt.msgCode))
 					p.next()
 					return
@@ -378,8 +392,8 @@ func TestWatchAuthError(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if !slices.Equal(auths, []string{"old", "new"}) || saved.Load() != 1 {
-				t.Errorf("CONNECT tokens = %v, OnToken calls = %d, want [old new] and 1", auths, saved.Load())
+			if !slices.Equal(auths, tt.wantAuths) || saved.Load() != 1 {
+				t.Errorf("CONNECT tokens = %v, OnToken calls = %d, want %v and 1", auths, saved.Load(), tt.wantAuths)
 			}
 		})
 	}
@@ -663,6 +677,53 @@ func TestWatchLogAuthRenewal(t *testing.T) {
 	}
 	if strings.Contains(out, "secret-") {
 		t.Errorf("Watch() log = %q, must not contain a token", out)
+	}
+}
+
+func TestWatchLogRenewalFailure(t *testing.T) {
+	var refreshes atomic.Int32
+	sso := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if refreshes.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"access_token":"secret-new","expires_in":3600}`)) // the test reads Watch's log
+	}))
+	defer sso.Close()
+	gwURL, _ := fakeWatchGateway(t, nil, func(_ int, p stompPeer) {
+		c := p.next()
+		if c.headers["Authorization"] == "secret-old" {
+			p.send("ERROR\nmessage:{\"msgCode\"\\c805,\"message\"\\c\"token expired\"}\n\n\x00")
+			p.next()
+			return
+		}
+		p.send(connected)
+		p.next()
+		p.send(notify("SN1"))
+		p.next()
+	})
+	var log syncBuffer
+	c := newWatchClient(gwURL, &Auth{SSOURL: sso.URL}, Token{AccessToken: "secret-old", RefreshToken: "secret-refresh"})
+	c.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Watch() error = %v, want context.Canceled after the notification", err)
+	}
+	out := log.String()
+	var failed []string
+	for line := range strings.Lines(out) {
+		if strings.Contains(line, "token renewal failed") {
+			failed = append(failed, line)
+		}
+	}
+	if len(failed) != 1 || !strings.Contains(failed[0], "level=WARN") || !strings.Contains(failed[0], "503") {
+		t.Errorf("Watch() log lines about the failed renewal = %q, want one WARN line with HTTP 503", failed)
+	}
+	for _, secret := range []string{"secret-", "u42", "destination"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("Watch() log = %q, must not contain %q", out, secret)
+		}
 	}
 }
 

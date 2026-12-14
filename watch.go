@@ -88,8 +88,9 @@ func (c *Client) Watch(ctx context.Context, onChange func(sn string)) error {
 // WatchUpdates keeps a websocket subscription open and reconnects with backoff
 // after any failure, and after 10 minutes without a push even when the
 // connection itself looks alive. It returns only when ctx is done, or with an
-// error matching [ErrLoginRequired] when the token cannot be renewed. Set
-// [Client.Logger] to see why sessions end.
+// error matching [ErrLoginRequired] when the token cannot be renewed. A renewal
+// that fails for a temporary reason, such as SSO being down, is retried with
+// the reconnect backoff. Set [Client.Logger] to see why sessions end.
 func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error {
 	delay := c.backoff
 	for {
@@ -102,10 +103,16 @@ func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error 
 			if c.Logger != nil {
 				c.Logger.WarnContext(ctx, "gobluetti: watch: token rejected, renewing", "err", err)
 			}
-			if _, err := c.renew(ctx, tok); err != nil {
-				return err
+			_, renewErr := c.renew(ctx, tok)
+			if renewErr == nil {
+				continue // reconnect at once with the new token
 			}
-			continue // reconnect at once with the new token
+			if ctx.Err() != nil || errors.Is(renewErr, ErrLoginRequired) {
+				return renewErr
+			}
+			if c.Logger != nil {
+				c.Logger.WarnContext(ctx, "gobluetti: watch: token renewal failed", "err", renewErr)
+			}
 		}
 		if st.connected {
 			delay = c.backoff
@@ -406,7 +413,7 @@ func isAuthError(message string) bool {
 	}
 	_ = json.Unmarshal([]byte(message), &doc) // no msgCode: not an auth error
 	switch doc.MsgCode {
-	case 400, 403, 600, msgCodeTokenInvalid, msgCodeTokenExpired:
+	case 400, 403, 600, msgCodeTokenInvalid, msgCodeTokenMissing, msgCodeTokenUnverified, msgCodeTokenExpired:
 		return true
 	}
 	return false

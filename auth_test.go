@@ -21,13 +21,12 @@ const (
 	testRefreshToken     = "refresh-91bc"
 )
 
-// fakeSSO answers /oauth2/token with a fixed status and body and records every form it receives.
+// fakeSSO answers /oauth2/token with a status and body, set by answer, and records every form it receives.
 type fakeSSO struct {
+	mu     sync.Mutex
 	status int
 	body   string
-
-	mu    sync.Mutex
-	forms []url.Values
+	forms  []url.Values
 }
 
 func newFakeSSO(t *testing.T, status int, body string) (*fakeSSO, *gobluetti.Auth) {
@@ -43,13 +42,21 @@ func newFakeSSO(t *testing.T, status int, body string) (*fakeSSO, *gobluetti.Aut
 		}
 		f.mu.Lock()
 		f.forms = append(f.forms, r.PostForm)
+		status, body := f.status, f.body
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(f.status)
-		_, _ = w.Write([]byte(f.body)) // the test reads the client's result, not this write
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body)) // the test reads the client's result, not this write
 	}))
 	t.Cleanup(srv.Close)
 	return f, &gobluetti.Auth{SSOURL: srv.URL, HTTPClient: srv.Client()}
+}
+
+// answer sets the status and body of the following answers.
+func (f *fakeSSO) answer(status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.body = status, body
 }
 
 func (f *fakeSSO) requests() []url.Values {

@@ -1,12 +1,14 @@
 package gobluetti_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -192,7 +194,7 @@ func expiredFor(token string, msgCode int) func(gatewayRequest) (int, string) {
 }
 
 func TestExpiredTokenRenewed(t *testing.T) {
-	for _, msgCode := range []int{800, 805} {
+	for _, msgCode := range []int{800, 801, 803, 805} {
 		t.Run(strconv.Itoa(msgCode), func(t *testing.T) {
 			sso, auth := newFakeSSO(t, http.StatusOK, `{"access_token":"new","expires_in":3600}`)
 			gw, gwURL := newFakeGateway(t, expiredFor("old", msgCode))
@@ -217,22 +219,31 @@ func TestExpiredTokenRenewed(t *testing.T) {
 
 func TestLoginRequired(t *testing.T) {
 	tests := []struct {
-		name      string
-		msgCode   int
-		ssoStatus int
-		ssoBody   string
-		wantOAuth bool
+		name         string
+		msgCode      int
+		retryMsgCode int // the answer to the renewed token; 0 means msgCode
+		ssoStatus    int
+		ssoBody      string
+		wantOAuth    bool
 	}{
 		{name: "805 refresh rejected", msgCode: 805, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantOAuth: true},
 		{name: "805 again after refresh", msgCode: 805, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
 		{name: "800 refresh rejected", msgCode: 800, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantOAuth: true},
 		{name: "800 again after refresh", msgCode: 800, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
+		{name: "803 again after refresh", msgCode: 803, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
+		{name: "805 then 803 after refresh", msgCode: 805, retryMsgCode: 803, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
+		{name: "801 then 800 after refresh", msgCode: 801, retryMsgCode: 800, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, auth := newFakeSSO(t, tt.ssoStatus, tt.ssoBody)
-			body := fmt.Sprintf(`{"msgId":"m","msgCode":%d}`, tt.msgCode)
-			_, gwURL := newFakeGateway(t, func(gatewayRequest) (int, string) { return http.StatusOK, body })
+			_, gwURL := newFakeGateway(t, func(r gatewayRequest) (int, string) {
+				msgCode := tt.msgCode
+				if r.header.Get("Authorization") != "acc-secret" {
+					msgCode = cmp.Or(tt.retryMsgCode, tt.msgCode)
+				}
+				return http.StatusOK, fmt.Sprintf(`{"msgId":"m","msgCode":%d}`, msgCode)
+			})
 			c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "acc-secret", RefreshToken: "ref-secret"})
 			_, err := c.Devices(t.Context())
 			if !errors.Is(err, gobluetti.ErrLoginRequired) {
@@ -245,6 +256,80 @@ func TestLoginRequired(t *testing.T) {
 				t.Errorf("Devices() error %q contains a token", err)
 			}
 		})
+	}
+}
+
+func TestRenewalFailure(t *testing.T) {
+	closedSSO := httptest.NewServer(http.NotFoundHandler())
+	closedSSO.Close()
+	tests := []struct {
+		name         string
+		ssoStatus    int // 0: SSO cannot be reached
+		ssoBody      string
+		refreshToken string
+		wantLogin    bool
+		wantRequests int // refresh requests SSO receives
+	}{
+		{name: "invalid_grant", ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, refreshToken: "ref-secret", wantLogin: true, wantRequests: 1},
+		{name: "HTTP 401", ssoStatus: http.StatusUnauthorized, ssoBody: `{"error":"invalid_client"}`, refreshToken: "ref-secret", wantLogin: true, wantRequests: 1},
+		{name: "HTTP 403", ssoStatus: http.StatusForbidden, ssoBody: `forbidden`, refreshToken: "ref-secret", wantLogin: true, wantRequests: 1},
+		{name: "HTTP 408", ssoStatus: http.StatusRequestTimeout, ssoBody: `timeout`, refreshToken: "ref-secret", wantRequests: 1},
+		{name: "HTTP 429", ssoStatus: http.StatusTooManyRequests, ssoBody: `slow down`, refreshToken: "ref-secret", wantRequests: 1},
+		{name: "HTTP 500", ssoStatus: http.StatusInternalServerError, ssoBody: `oops`, refreshToken: "ref-secret", wantRequests: 1},
+		{name: "HTTP 503", ssoStatus: http.StatusServiceUnavailable, ssoBody: `<html>down</html>`, refreshToken: "ref-secret", wantRequests: 1},
+		{name: "2xx without access_token", ssoStatus: http.StatusOK, ssoBody: `{"expires_in":3600}`, refreshToken: "ref-secret", wantRequests: 1},
+		{name: "unreachable", refreshToken: "ref-secret"},
+		{name: "no refresh token", ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`, wantLogin: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sso, auth := newFakeSSO(t, tt.ssoStatus, tt.ssoBody)
+			if tt.ssoStatus == 0 {
+				auth.SSOURL = closedSSO.URL
+			}
+			_, gwURL := newFakeGateway(t, expiredFor("acc-secret", 805))
+			c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "acc-secret", RefreshToken: tt.refreshToken})
+			_, err := c.Devices(t.Context())
+			if err == nil {
+				t.Fatal("Devices() after msgCode 805 and a failed refresh error = nil, want an error")
+			}
+			if got := errors.Is(err, gobluetti.ErrLoginRequired); got != tt.wantLogin {
+				t.Errorf("Devices() error = %v, matches ErrLoginRequired = %t, want %t", err, got, tt.wantLogin)
+			}
+			oauthErr, isOAuth := errors.AsType[*gobluetti.OAuthError](err)
+			if wantOAuth := tt.ssoStatus != 0 && tt.ssoStatus != http.StatusOK; isOAuth != wantOAuth || isOAuth && oauthErr.StatusCode != tt.ssoStatus {
+				t.Errorf("Devices() error = %v, *OAuthError in chain = %t (%+v), want %t with status %d", err, isOAuth, oauthErr, wantOAuth, tt.ssoStatus)
+			}
+			if _, isURL := errors.AsType[*url.Error](err); tt.ssoStatus == 0 && !isURL {
+				t.Errorf("Devices() error = %v, want the network error in the chain", err)
+			}
+			if n := len(sso.requests()); n != tt.wantRequests {
+				t.Errorf("SSO got %d refresh requests, want %d", n, tt.wantRequests)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Errorf("Devices() error %q contains a token", err)
+			}
+		})
+	}
+}
+
+func TestRenewalAfterTemporaryFailure(t *testing.T) {
+	sso, auth := newFakeSSO(t, http.StatusServiceUnavailable, `down`)
+	gw, gwURL := newFakeGateway(t, expiredFor("old", 805))
+	c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "old", RefreshToken: "ref"})
+	if _, err := c.Devices(t.Context()); err == nil || errors.Is(err, gobluetti.ErrLoginRequired) {
+		t.Fatalf("Devices() while SSO answers 503 error = %v, want a non-login error", err)
+	}
+	sso.answer(http.StatusOK, `{"access_token":"new","expires_in":3600}`)
+	if _, err := c.Devices(t.Context()); err != nil {
+		t.Fatalf("Devices() after SSO recovered error = %v, want nil", err)
+	}
+	if n := len(sso.requests()); n != 2 {
+		t.Errorf("SSO got %d refresh requests, want 2", n)
+	}
+	reqs := gw.requests()
+	if got := reqs[len(reqs)-1].header.Get("Authorization"); got != "new" {
+		t.Errorf("last gateway request Authorization = %q, want the renewed token", got)
 	}
 }
 
@@ -408,6 +493,28 @@ func TestSetAndBind(t *testing.T) {
 				t.Errorf("%s body = %s, want %s", tt.name, gotJSON, wantJSON)
 			}
 		})
+	}
+}
+
+func TestSetRetriedAfterRejectedToken(t *testing.T) {
+	_, auth := newFakeSSO(t, http.StatusOK, `{"access_token":"new","expires_in":3600}`)
+	gw, gwURL := newFakeGateway(t, expiredFor("old", 803))
+	c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "old", RefreshToken: "ref"})
+	if err := c.Set(t.Context(), "SN1", gobluetti.FnACOutput, "0"); err != nil {
+		t.Fatalf("Set(SN1, SetCtrlAc, 0) after msgCode 803 error = %v, want nil", err)
+	}
+	reqs := gw.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("Set(SN1, SetCtrlAc, 0) after msgCode 803 sent %d requests, want 2", len(reqs))
+	}
+	const wantBody = `{"fnCode":"SetCtrlAc","fnValue":"0","sn":"SN1"}`
+	for i, wantToken := range []string{"old", "new"} {
+		if got := reqs[i].header.Get("Authorization"); got != wantToken {
+			t.Errorf("Set request %d Authorization = %q, want %q", i+1, got, wantToken)
+		}
+		if reqs[i].path != "/api/bluiotdata/ha/v1/fulfillment" || reqs[i].body != wantBody {
+			t.Errorf("Set request %d = %s %s, want %s %s", i+1, reqs[i].path, reqs[i].body, "/api/bluiotdata/ha/v1/fulfillment", wantBody)
+		}
 	}
 }
 
