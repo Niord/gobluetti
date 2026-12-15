@@ -218,6 +218,14 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) { // blocks; called for every
   token too. If the sign-in server is down, slow, or rate-limiting (a network error, HTTP 408,
   429 or 5xx), the call fails with that error instead: try again later. `WatchUpdates` retries on
   its own.
+- **Accounts held in Europe** may live on another data center, `https://gwde.bluettipower.com`.
+  The default gateway answers such an account's token with `msgCode 805`, so every call ends in
+  `ErrLoginRequired` ("the renewed token was rejected") right after a fresh login. The login
+  response does not name the data center (reported for French and German accounts), so set
+  `c.GatewayURL = "https://gwde.bluettipower.com"`; pushes then use that host too. A token
+  `Host`, when SSO returns one, still wins. Do not use `gwpry.bluettipower.com`: it answers any
+  account with code 0 and placeholder values (bluetti-community/bluetti-home-assistant#131). The
+  `gobluetti` command uses the default gateway.
 - **Bind each device once** with `c.Bind(ctx, sn)` (or `gobluetti bind <sn>`), as the official
   integration does during setup. Until then commands fail with `msgCode 403` ("device does not
   belong to the current user"), even though the device list shows the device.
