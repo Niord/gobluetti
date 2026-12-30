@@ -42,8 +42,10 @@ const (
 )
 
 // apiHTTPClient is the default for gateway API calls. A healthy gateway answers
-// in well under a second; a hanging one may never answer.
-var apiHTTPClient = &http.Client{Timeout: 15 * time.Second}
+// in well under a second, a slow one has taken 8.5 to 20 s and still answered
+// (pybluetti 81dc524; the community fork's CHANGELOG 2.2.0), and a hanging one
+// may never answer.
+var apiHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
 var (
 	// ErrLoginRequired means the token cannot be renewed: the user has to log
@@ -96,7 +98,7 @@ type Client struct {
 	OnToken func(*Token)
 
 	GatewayURL string       // optional; default: https://gw.bluettipower.com; a token Host wins
-	HTTPClient *http.Client // optional; default: a client with a 15s timeout
+	HTTPClient *http.Client // optional; default: a client with a 30s timeout
 
 	// Logger, when set, receives why each [Client.Watch] session ended, at Info
 	// level, and token renewals after the websocket rejected the token, and

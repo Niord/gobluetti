@@ -230,7 +230,8 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) { // blocks; called for every
   integration does during setup. Until then commands fail with `msgCode 403` ("device does not
   belong to the current user"), even though the device list shows the device.
 - A `Client` is safe for concurrent use.
-- API calls time out after 15 seconds unless you set `c.HTTPClient`.
+- API calls time out after 30 seconds unless you set `c.HTTPClient`. A command that timed out
+  may still have reached the station: read its state before you send the command again.
 
 ### Live state from pushes
 
