@@ -90,7 +90,8 @@ func (c *Client) Watch(ctx context.Context, onChange func(sn string)) error {
 // connection itself looks alive. It returns only when ctx is done, or with an
 // error matching [ErrLoginRequired] when the token cannot be renewed. A renewal
 // that fails for a temporary reason, such as SSO being down, is retried with
-// the reconnect backoff. Set [Client.Logger] to see why sessions end.
+// the reconnect backoff, and so is a token the cloud rejects although it was
+// renewed less than 5 minutes ago. Set [Client.Logger] to see why sessions end.
 func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error {
 	delay := c.backoff
 	for {
@@ -101,7 +102,7 @@ func (c *Client) WatchUpdates(ctx context.Context, onUpdate func(Update)) error 
 		}
 		if errors.Is(err, errWatchAuth) {
 			if c.Logger != nil {
-				c.Logger.WarnContext(ctx, "gobluetti: watch: token rejected, renewing", "err", err)
+				c.Logger.WarnContext(ctx, "gobluetti: watch: token rejected", "err", err)
 			}
 			_, renewErr := c.renew(ctx, tok)
 			if renewErr == nil {

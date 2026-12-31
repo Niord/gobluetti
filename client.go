@@ -39,6 +39,11 @@ const (
 	maxAPIResponse  = 1 << 20
 	refreshWindow   = 7 * 24 * time.Hour // upstream refreshes when less than this is left
 	refreshInterval = time.Hour          // and not more often than this
+	// A token this fresh is not renewed when the cloud rejects it: a rejection
+	// moments after SSO issued it is an outage, and renewing in a loop would add
+	// to it (bluetti-community/bluetti-home-assistant 1fd7aa7, oauth.py
+	// FORCE_REFRESH_FLOOR).
+	freshTokenAge = 5 * time.Minute
 )
 
 // apiHTTPClient is the default for gateway API calls. A healthy gateway answers
@@ -50,16 +55,21 @@ var apiHTTPClient = &http.Client{Timeout: 30 * time.Second}
 var (
 	// ErrLoginRequired means the token cannot be renewed: the user has to log
 	// in again, for example with [Auth.LoginLocal]. It is returned when the
-	// cloud rejects the token and the token has no refresh token, when SSO
+	// cloud rejects the token and the token has no refresh token, or when SSO
 	// refuses the refresh (an HTTP 4xx other than 408 and 429; the
-	// [*OAuthError] is in the chain), or when the cloud rejects the renewed
-	// token too. A refresh that fails otherwise (a network error, HTTP 408,
-	// 429 or 5xx) is temporary: the call fails with that cause instead.
+	// [*OAuthError] is in the chain). A refresh that fails otherwise (a network
+	// error, HTTP 408, 429 or 5xx) is temporary: the call fails with that cause
+	// instead. The cloud rejecting a token that was just renewed is not a login
+	// problem either: the call fails with the rejection, an [*APIError] with
+	// MsgCode 800, 801, 803 or 805.
 	ErrLoginRequired = errors.New("login required")
 
 	// ErrDeviceNotFound means the cloud returned no device with the requested
 	// serial number.
 	ErrDeviceNotFound = errors.New("device not found")
+
+	// errFreshToken is returned by renew for a token younger than freshTokenAge.
+	errFreshToken = errors.New("gobluetti: the token was renewed less than 5 minutes ago")
 )
 
 // APIError is returned when the BLUETTI gateway rejects a request: either with
@@ -112,8 +122,9 @@ type Client struct {
 	auth *Auth
 
 	mu          sync.Mutex
-	tok         *Token // replaced, never modified
-	lastRefresh time.Time
+	tok         *Token    // replaced, never modified
+	lastRefresh time.Time // when a refresh was last tried
+	renewed     time.Time // when tok was issued by a refresh; zero for the caller's token
 
 	backoff   time.Duration // first Watch reconnect delay
 	heartbeat time.Duration // shortest STOMP heartbeat interval Watch uses
@@ -156,8 +167,9 @@ func (c *Client) freshToken(ctx context.Context) *Token {
 }
 
 // renew replaces used after the cloud rejected it. When another call already
-// replaced it, renew returns that token instead of refreshing again. Only a
-// missing refresh token or one SSO refuses gives [ErrLoginRequired]. A network
+// replaced it, renew returns that token instead of refreshing again. A token
+// renewed less than freshTokenAge ago gives errFreshToken. Only a missing
+// refresh token or one SSO refuses gives [ErrLoginRequired]. A network
 // error, HTTP 408, 429 or 5xx, or an unreadable answer is temporary, as in the
 // community fork (bluetti-community/bluetti-home-assistant, commit b772c8b and
 // cloud_retry.py); upstream f2733a4 asks for a new sign-in on any failure.
@@ -166,6 +178,9 @@ func (c *Client) renew(ctx context.Context, used *Token) (*Token, error) {
 	defer c.mu.Unlock()
 	if c.tok != used {
 		return c.tok, nil
+	}
+	if time.Since(c.renewed) < freshTokenAge {
+		return nil, errFreshToken
 	}
 	if used.RefreshToken == "" {
 		return nil, fmt.Errorf("gobluetti: %w: the token has no refresh token", ErrLoginRequired)
@@ -186,9 +201,10 @@ func (c *Client) renew(ctx context.Context, used *Token) (*Token, error) {
 	return tok, nil
 }
 
-// setToken must be called with c.mu held.
+// setToken stores a token issued by a refresh. It must be called with c.mu held.
 func (c *Client) setToken(tok *Token) {
 	c.tok = tok
+	c.renewed = time.Now()
 	if c.OnToken != nil {
 		t := *tok
 		c.OnToken(&t)
@@ -201,21 +217,37 @@ func (c *Client) setToken(tok *Token) {
 // replay.
 func (c *Client) call(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	tok := c.freshToken(ctx)
-	expired, err := c.send(ctx, tok, method, path, query, body, out)
-	if err != nil || !expired {
+	err := c.send(ctx, tok, method, path, query, body, out)
+	if !tokenRejected(err) {
 		return err
 	}
-	if tok, err = c.renew(ctx, tok); err != nil {
-		return err
+	renewed, renewErr := c.renew(ctx, tok)
+	if renewErr == nil {
+		err = c.send(ctx, renewed, method, path, query, body, out)
+	} else if !errors.Is(renewErr, errFreshToken) {
+		return renewErr
 	}
-	if expired, err = c.send(ctx, tok, method, path, query, body, out); err == nil && expired {
-		return fmt.Errorf("gobluetti: %w: the renewed token was rejected", ErrLoginRequired)
+	if tokenRejected(err) {
+		return fmt.Errorf("gobluetti: the renewed token was rejected: %w", err)
 	}
 	return err
 }
 
-// send makes one request with tok. It reports a rejected token as expired instead of an error.
-func (c *Client) send(ctx context.Context, tok *Token, method, path string, query url.Values, body, out any) (expired bool, err error) {
+// tokenRejected reports whether err is the gateway rejecting the token.
+func tokenRejected(err error) bool {
+	apiErr, isAPI := errors.AsType[*APIError](err)
+	if !isAPI {
+		return false
+	}
+	switch apiErr.MsgCode {
+	case msgCodeTokenInvalid, msgCodeTokenMissing, msgCodeTokenUnverified, msgCodeTokenExpired:
+		return true
+	}
+	return false
+}
+
+// send makes one request with tok.
+func (c *Client) send(ctx context.Context, tok *Token, method, path string, query url.Values, body, out any) error {
 	target := c.apiBase(tok) + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -227,7 +259,7 @@ func (c *Client) send(ctx context.Context, tok *Token, method, path string, quer
 	}
 	req, err := http.NewRequestWithContext(ctx, method, target, reqBody)
 	if err != nil {
-		return false, fmt.Errorf("gobluetti: %s %s: %w", method, path, err)
+		return fmt.Errorf("gobluetti: %s %s: %w", method, path, err)
 	}
 	req.Header.Set("Authorization", tok.AccessToken) // the raw token, no "Bearer"
 	req.Header.Set("x-os", "open")
@@ -240,30 +272,30 @@ func (c *Client) send(ctx context.Context, tok *Token, method, path string, quer
 
 	resp, err := cmp.Or(c.HTTPClient, apiHTTPClient).Do(req)
 	if err != nil {
-		return false, fmt.Errorf("gobluetti: %s %s: %w", method, path, err)
+		return fmt.Errorf("gobluetti: %s %s: %w", method, path, err)
 	}
 	defer func() { _ = resp.Body.Close() }() // the body is fully read below; Close has nothing to report
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return false, &APIError{StatusCode: resp.StatusCode}
+		return &APIError{StatusCode: resp.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponse+1))
 	if err != nil {
-		return false, fmt.Errorf("gobluetti: %s %s: read response: %w", method, path, err)
+		return fmt.Errorf("gobluetti: %s %s: read response: %w", method, path, err)
 	}
 	if len(data) > maxAPIResponse {
-		return false, fmt.Errorf("gobluetti: %s %s: response exceeds %d bytes", method, path, maxAPIResponse)
+		return fmt.Errorf("gobluetti: %s %s: response exceeds %d bytes", method, path, maxAPIResponse)
 	}
 
-	expired, err = decodeEnvelope(data, out)
+	err = decodeEnvelope(data, out)
 	if _, isAPI := errors.AsType[*APIError](err); err != nil && !isAPI {
-		return false, fmt.Errorf("gobluetti: %s %s: %w", method, path, err)
+		return fmt.Errorf("gobluetti: %s %s: %w", method, path, err)
 	}
-	return expired, err
+	return err
 }
 
-// decodeEnvelope unwraps {msgId, msgCode, data} into out. It reports the msgCode
-// of a rejected token as expired, any other non-zero msgCode as an [*APIError].
-func decodeEnvelope(data []byte, out any) (expired bool, err error) {
+// decodeEnvelope unwraps {msgId, msgCode, data} into out. It returns a
+// non-zero msgCode as an [*APIError].
+func decodeEnvelope(data []byte, out any) error {
 	var envelope struct {
 		MsgID   string          `json:"msgId"`
 		MsgCode int             `json:"msgCode"`
@@ -271,20 +303,16 @@ func decodeEnvelope(data []byte, out any) (expired bool, err error) {
 		Data    json.RawMessage `json:"data"`
 	}
 	if json.Unmarshal(data, &envelope) != nil {
-		return false, errors.New("response is not a JSON envelope")
+		return errors.New("response is not a JSON envelope")
 	}
-	switch envelope.MsgCode {
-	case 0:
-	case msgCodeTokenInvalid, msgCodeTokenMissing, msgCodeTokenUnverified, msgCodeTokenExpired:
-		return true, nil
-	default:
-		return false, &APIError{MsgCode: envelope.MsgCode, MsgID: envelope.MsgID, Message: envelope.Message}
+	if envelope.MsgCode != 0 {
+		return &APIError{MsgCode: envelope.MsgCode, MsgID: envelope.MsgID, Message: envelope.Message}
 	}
 	if out == nil || len(envelope.Data) == 0 {
-		return false, nil
+		return nil
 	}
 	if err := json.Unmarshal(envelope.Data, out); err != nil {
-		return false, fmt.Errorf("decode data: %w", err)
+		return fmt.Errorf("decode data: %w", err)
 	}
-	return false, nil
+	return nil
 }

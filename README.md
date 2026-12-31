@@ -216,13 +216,17 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) { // blocks; called for every
 - The client renews the token by itself and calls `OnToken` with every new one. **Persist it**:
   BLUETTI rotates refresh tokens, so the old token stops working. When renewal is impossible,
   calls fail with `ErrLoginRequired`: log in again. That happens only when the token has no
-  refresh token, when the sign-in server refuses the refresh, or when the cloud rejects the new
-  token too. If the sign-in server is down, slow, or rate-limiting (a network error, HTTP 408,
-  429 or 5xx), the call fails with that error instead: try again later. `WatchUpdates` retries on
-  its own.
+  refresh token or when the sign-in server refuses the refresh. If the sign-in server is down,
+  slow, or rate-limiting (a network error, HTTP 408, 429 or 5xx), the call fails with that error
+  instead: try again later. `WatchUpdates` retries on its own.
+- The cloud sometimes rejects even a token renewed seconds ago, and accepts the same token again
+  within a minute. The call then fails with "the renewed token was rejected" and an `*APIError`
+  with `MsgCode` 800, 801, 803 or 805, not with `ErrLoginRequired`: a new login does not help, so
+  try again later. The client renews such a token again only 5 minutes after the last renewal.
 - **Accounts held in Europe** may live on another data center, `https://gwde.bluettipower.com`.
-  The default gateway answers such an account's token with `msgCode 805`, so every call ends in
-  `ErrLoginRequired` ("the renewed token was rejected") right after a fresh login. The login
+  The default gateway answers such an account's token with `msgCode 805`, so every call fails
+  with "the renewed token was rejected" (`MsgCode` 805) right after a fresh login, and keeps
+  failing; logging in again does not help. The login
   response does not name the data center (reported for French and German accounts), so set
   `c.GatewayURL = "https://gwde.bluettipower.com"`; pushes then use that host too. A token
   `Host`, when SSO returns one, still wins. Do not use `gwpry.bluettipower.com`: it answers any

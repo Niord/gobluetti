@@ -1,7 +1,6 @@
 package gobluetti_test
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -219,41 +218,65 @@ func TestExpiredTokenRenewed(t *testing.T) {
 
 func TestLoginRequired(t *testing.T) {
 	tests := []struct {
-		name         string
-		msgCode      int
-		retryMsgCode int // the answer to the renewed token; 0 means msgCode
-		ssoStatus    int
-		ssoBody      string
-		wantOAuth    bool
+		name    string
+		msgCode int
 	}{
-		{name: "805 refresh rejected", msgCode: 805, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantOAuth: true},
-		{name: "805 again after refresh", msgCode: 805, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
-		{name: "800 refresh rejected", msgCode: 800, ssoStatus: http.StatusBadRequest, ssoBody: `{"error":"invalid_grant"}`, wantOAuth: true},
-		{name: "800 again after refresh", msgCode: 800, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
-		{name: "803 again after refresh", msgCode: 803, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
-		{name: "805 then 803 after refresh", msgCode: 805, retryMsgCode: 803, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
-		{name: "801 then 800 after refresh", msgCode: 801, retryMsgCode: 800, ssoStatus: http.StatusOK, ssoBody: `{"access_token":"new"}`},
+		{name: "805 refresh rejected", msgCode: 805},
+		{name: "800 refresh rejected", msgCode: 800},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, auth := newFakeSSO(t, tt.ssoStatus, tt.ssoBody)
-			_, gwURL := newFakeGateway(t, func(r gatewayRequest) (int, string) {
-				msgCode := tt.msgCode
-				if r.header.Get("Authorization") != "acc-secret" {
-					msgCode = cmp.Or(tt.retryMsgCode, tt.msgCode)
-				}
-				return http.StatusOK, fmt.Sprintf(`{"msgId":"m","msgCode":%d}`, msgCode)
-			})
+			_, auth := newFakeSSO(t, http.StatusBadRequest, `{"error":"invalid_grant"}`)
+			_, gwURL := newFakeGateway(t, expiredFor("acc-secret", tt.msgCode))
 			c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "acc-secret", RefreshToken: "ref-secret"})
 			_, err := c.Devices(t.Context())
 			if !errors.Is(err, gobluetti.ErrLoginRequired) {
 				t.Fatalf("Devices() error = %v, want ErrLoginRequired", err)
 			}
-			if _, isOAuth := errors.AsType[*gobluetti.OAuthError](err); isOAuth != tt.wantOAuth {
-				t.Errorf("Devices() error = %v, *OAuthError in chain = %t, want %t", err, isOAuth, tt.wantOAuth)
+			if _, isOAuth := errors.AsType[*gobluetti.OAuthError](err); !isOAuth {
+				t.Errorf("Devices() error = %v, want an *OAuthError in the chain", err)
 			}
 			if strings.Contains(err.Error(), "secret") {
 				t.Errorf("Devices() error %q contains a token", err)
+			}
+		})
+	}
+}
+
+func TestRenewedTokenRejected(t *testing.T) {
+	tests := []struct {
+		name         string
+		msgCode      int
+		retryMsgCode int // the answer to the renewed token
+	}{
+		{name: "805 again", msgCode: 805, retryMsgCode: 805},
+		{name: "800 again", msgCode: 800, retryMsgCode: 800},
+		{name: "805 then 803", msgCode: 805, retryMsgCode: 803},
+		{name: "803 then 801", msgCode: 803, retryMsgCode: 801},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sso, auth := newFakeSSO(t, http.StatusOK, `{"access_token":"new-secret"}`)
+			gw, gwURL := newFakeGateway(t, func(r gatewayRequest) (int, string) {
+				msgCode := tt.retryMsgCode
+				if r.header.Get("Authorization") == "acc-secret" {
+					msgCode = tt.msgCode
+				}
+				return http.StatusOK, fmt.Sprintf(`{"msgId":"m","msgCode":%d}`, msgCode)
+			})
+			c := newTestClient(gwURL, auth, gobluetti.Token{AccessToken: "acc-secret", RefreshToken: "ref-secret"})
+			_, err := c.Devices(t.Context())
+			if errors.Is(err, gobluetti.ErrLoginRequired) {
+				t.Errorf("Devices() error = %v, must not match ErrLoginRequired: SSO accepted the login", err)
+			}
+			if apiErr, isAPI := errors.AsType[*gobluetti.APIError](err); !isAPI || apiErr.MsgCode != tt.retryMsgCode {
+				t.Fatalf("Devices() error = %v, want *APIError with MsgCode %d", err, tt.retryMsgCode)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Errorf("Devices() error %q contains a token", err)
+			}
+			if n, m := len(gw.requests()), len(sso.requests()); n != 2 || m != 1 {
+				t.Errorf("Devices() sent %d gateway requests and %d refreshes, want 2 and 1", n, m)
 			}
 		})
 	}

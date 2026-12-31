@@ -139,6 +139,17 @@ func TestRunTokenFile(t *testing.T) {
 			t.Errorf("run(devices, rejected refresh) error = %v, want ErrLoginRequired with a gobluetti-login hint", err)
 		}
 	})
+	t.Run("renewed token rejected", func(t *testing.T) {
+		auth, _ := fakeCloud(t, 0, http.StatusOK)
+		gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"msgId":"m","msgCode":805}`)) // the test reads run's error
+		}))
+		defer gw.Close()
+		err := run(t.Context(), auth, gw.URL, []string{"-token", tokenFile(t, "expired"), "devices"}, &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "805") || strings.Contains(err.Error(), "gobluetti-login") {
+			t.Errorf("run(devices, every token rejected) error = %v, want msgCode 805 without a gobluetti-login hint", err)
+		}
+	})
 }
 
 // signalWriter calls onWrite after each write.

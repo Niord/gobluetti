@@ -399,6 +399,50 @@ func TestWatchAuthError(t *testing.T) {
 	}
 }
 
+func TestWatchFreshTokenRejected(t *testing.T) {
+	var refreshes, saved atomic.Int32
+	sso := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		refreshes.Add(1)
+		_, _ = w.Write([]byte(`{"access_token":"new","expires_in":2592000}`)) // the test reads Watch's result
+	}))
+	defer sso.Close()
+	gwURL, attempts := fakeWatchGateway(t, nil, func(n int, p stompPeer) {
+		c := p.next()
+		if n < 5 {
+			p.send("ERROR\nmessage:{\"msgCode\"\\c805}\n\n\x00")
+			p.next()
+			return
+		}
+		if got := c.headers["Authorization"]; got != "new" {
+			t.Errorf("CONNECT %d token = %q, want the renewed one", n, got)
+		}
+		p.send(connected)
+		p.next()
+		p.send(notify("SN1"))
+		p.next()
+	})
+	c := newWatchClient(gwURL, &Auth{SSOURL: sso.URL}, Token{AccessToken: "old", RefreshToken: "ref"})
+	c.OnToken = func(*Token) { saved.Add(1) }
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.Watch(ctx, func(string) { cancel() }); !errors.Is(err, context.Canceled) {
+		t.Errorf("Watch() error = %v, want context.Canceled after the notification", err)
+	}
+	if n, m := refreshes.Load(), saved.Load(); n != 1 || m != 1 {
+		t.Errorf("Watch() made %d refreshes and %d OnToken calls, want 1 and 1", n, m)
+	}
+	// CONNECT 1 has the old token and 2 follows at once; 3 to 5 back off.
+	times := attempts()
+	if len(times) != 5 {
+		t.Fatalf("Watch() connected %d times, want 5", len(times))
+	}
+	for i, want := range []time.Duration{c.backoff, 2 * c.backoff, 4 * c.backoff} {
+		if got := times[i+2].Sub(times[i+1]); got < want {
+			t.Errorf("delay before CONNECT %d = %v, want at least %v", i+3, got, want)
+		}
+	}
+}
+
 func TestWatchURL(t *testing.T) {
 	tests := []struct {
 		base, want string
