@@ -238,6 +238,11 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) { // blocks; called for every
 - A `Client` is safe for concurrent use.
 - API calls time out after 30 seconds unless you set `c.HTTPClient`. A command that timed out
   may still have reached the station: read its state before you send the command again.
+- **A nil error from `Set` does not prove that the station did it.** It means only that the cloud
+  accepted the command (`msgCode 0`). Owners of an Elite 200 V2 and an AC300 saw commands accepted
+  this way and never applied (bluetti-community/bluetti-home-assistant#81). When it matters, read
+  the state with `Device` or `DeviceStates` afterwards, but not at once: in one log there the
+  cloud showed a change about 40 seconds after it happened.
 
 ### Live state from pushes
 
@@ -261,6 +266,10 @@ err = c.WatchUpdates(ctx, func(u gobluetti.Update) {
 - A push can arrive up to about 20 seconds after its own `u.Time`, after `DeviceStates` already
   answered with a newer reading, and its `batterySoc` often trails the SOC `DeviceStates` reports.
   If you mix both sources, compare times before a push overwrites a value.
+- Pushes can also come many hours late and out of order: one Elite 200 V2 got readings 12 to 28
+  hours old for a while (bluetti-community/bluetti-home-assistant#81). The library passes every
+  push on, so skip one whose `u.Time` is older than the last you used or too old for your purpose.
+  `u.Time` is zero when the push carries no time.
 - The callback runs on the goroutine that reads the websocket, one push at a time. **Return
   quickly**: hand the update to your own goroutine and do REST calls there. A callback that
   blocks delays every later push.
