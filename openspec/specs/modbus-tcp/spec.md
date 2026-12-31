@@ -9,7 +9,7 @@ the model supports them. Read-only.
 ## Requirements
 
 ### Requirement: Supported models
-The library SHALL support the models of bluetti-registers release 0.0.83, by these ids and products:
+The library SHALL support the models of bluetti-registers release 0.0.85, by these ids and products:
 `ac200l` (AC200L, AC200PL), `ac240` (AC240, AC240P), `ac300` (AC300), `ac500` (AC500), `balco260`
 (Balco 260), `balco500` (Balco 500), `balcotrans` (Balco Transfer Hub), `ep2000` (EP2000),
 `ep500p` (EP500Pro), `fp` (FridgePower), `pa030` (Apex 300), `smeter` (S Meter). It SHALL list
@@ -124,13 +124,21 @@ to a request that touches an address they do not serve.
 
 ### Requirement: Optional fields
 A field that the library marks optional for a model, because some firmware does not serve it
-(for `balco260`, the working mode at 57020), SHALL be read in a request of its own. When that
-request returns Modbus exception 2, the field SHALL be left out of the result and the read SHALL
-continue.
+(for `balco260`, the working mode at 57020; for `ac200l`, the grid voltage at 50236), SHALL be
+read in a request of its own. When that request returns Modbus exception 2, the field SHALL be
+left out of the result and the read SHALL continue.
 
 #### Scenario: Firmware without the working mode
 - **WHEN** a `balco260` answers the 57020 read with exception 2
 - **THEN** the result has every other field and no working mode, and no error is returned
+
+#### Scenario: AC200L with the grid voltage
+- **WHEN** an `ac200l` serves 50236 = 231
+- **THEN** the result has reading `g_1_i_v` with value 231 and unit `V`
+
+#### Scenario: AC200L without the grid voltage
+- **WHEN** an `ac200l` answers the 50236 read with exception 2
+- **THEN** the result has every other field and no `g_1_i_v`, and no error is returned
 
 ### Requirement: Selected fields
 The caller SHALL be able to read a chosen subset of the model's fields by name. Only the requests
@@ -178,6 +186,10 @@ reading SHALL carry the names of all set bits. A code without a name SHALL be ke
 #### Scenario: Two warnings
 - **WHEN** a warning field has bits 0 and 7 of its first register set
 - **THEN** the reading names the two warnings for those bits
+
+#### Scenario: Grid not connected
+- **WHEN** a warning field has only bit 14 of its first register set
+- **THEN** the reading's text is `E127`
 
 #### Scenario: Enum code without a name
 - **WHEN** an enum field holds a code its option list does not name
@@ -241,3 +253,18 @@ error without writing anything.
 #### Scenario: Read after close
 - **WHEN** the caller reads after closing the connection
 - **THEN** an error is returned and no frame is written
+
+### Requirement: Balco 500 fields not offered
+For `balco500` the library SHALL NOT offer the fields that a real station was found not to serve
+or to serve with a wrong value: `g_i_p_local`, `ac_o_p_local`, `g_i_e_local`, `ac_o_e_local`,
+`d_self_consumption`, `g_1_i_c`, `ac_1_o_c`, `d_num_battery_packs`, `b_soc_total`, `b_soh_total`,
+`b_status`, `b_time_to_full_total`, `b_time_to_empty_total`, `b_time_to_full` and
+`b_time_to_empty`.
+
+#### Scenario: Full read of a Balco 500
+- **WHEN** the caller reads every field of a `balco500`
+- **THEN** the result has `b_soc`, `b_v_total` and `b_c_total`, and none of the 15 fields
+
+#### Scenario: Asking for a field that is not offered
+- **WHEN** the caller reads `b_soc_total` of a `balco500`
+- **THEN** an error naming `b_soc_total` is returned and nothing is sent
