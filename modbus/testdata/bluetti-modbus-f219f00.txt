@@ -1,4 +1,4 @@
-# model field registers kind, from bluetti-community/bluetti-modbus e64f0e0 src/bluetti_modbus_lib/devices (MIT).
+# model field registers kind, from bluetti-community/bluetti-modbus f219f00 src/bluetti_modbus_lib/devices (MIT).
 # Generated for the comparison test in maps_test.go; see design.md decision 2.
 ac200l ac_o_p_total 1 uint
 ac200l pv_i_p_total 1 uint
@@ -16,6 +16,7 @@ ac200l g_i_p_local 1 uint
 ac200l ac_o_p_local 1 uint
 ac200l pv_i_p_local 1 uint
 ac200l pv_i_e_local 1 uint
+ac200l g_1_i_v 1 uint
 ac200l pv_dc_count 1 nibble
 ac200l pv_ac_count 1 nibble
 ac200l pv_1_i_type 1 enum
@@ -260,20 +261,14 @@ balco500 d_inverter_type 6 string
 balco500 d_serial 4 uint
 balco500 d_ver_dsp 2 version
 balco500 g_i_f 1 uint
-balco500 g_i_p_local 2 int
-balco500 ac_o_p_local 2 uint
 balco500 pv_i_p_local 2 uint
 balco500 pv_ac_p_local 2 uint
-balco500 g_i_e_local 2 uint
 balco500 g_o_e_local 2 uint
-balco500 ac_o_e_local 2 uint
 balco500 pv_i_e_local 2 uint
 balco500 pv_ac_e_local 2 uint
-balco500 d_self_consumption 1 uint
 balco500 d_phase_count 1 uint
 balco500 g_1_i_p 1 uint
 balco500 g_1_i_v 1 uint
-balco500 g_1_i_c 1 int
 balco500 g_2_i_p 1 uint
 balco500 g_2_i_v 1 uint
 balco500 g_2_i_c 1 int
@@ -283,7 +278,6 @@ balco500 g_3_i_c 1 int
 balco500 ac_phase_count 1 uint
 balco500 ac_1_o_p 1 uint
 balco500 ac_1_o_v 1 uint
-balco500 ac_1_o_c 1 uint
 balco500 ac_2_o_p 1 uint
 balco500 ac_2_o_v 1 uint
 balco500 ac_2_o_c 1 uint
@@ -309,14 +303,8 @@ balco500 pv_1_i_type 1 enum
 balco500 pv_1_i_p 1 uint
 balco500 pv_1_i_v 1 uint
 balco500 pv_1_i_c 1 uint
-balco500 d_num_battery_packs 1 uint
 balco500 b_v_total 1 uint
 balco500 b_c_total 1 uint
-balco500 b_soc_total 1 uint
-balco500 b_soh_total 1 uint
-balco500 b_status 1 enum
-balco500 b_time_to_full_total 1 uint
-balco500 b_time_to_empty_total 1 uint
 balco500 b_type 6 string
 balco500 b_serial 4 uint
 balco500 b_ver_count 1 uint
@@ -338,8 +326,6 @@ balco500 b_protect 2 uint
 balco500 b_error 1 uint
 balco500 b_alarm_residential 1 uint
 balco500 b_alarm_portable 2 uint
-balco500 b_time_to_full 1 uint
-balco500 b_time_to_empty 1 uint
 balco500 d_iot_model 6 string
 balco500 d_iot_serial 4 uint
 balco500 d_iot_ver 2 version

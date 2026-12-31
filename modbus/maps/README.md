@@ -2,9 +2,11 @@
 
 The `*.json` files here are copied unchanged from
 [bluetti-community/bluetti-registers](https://github.com/bluetti-community/bluetti-registers)
-release `0.0.83` (commit `3f0707a6d6fad37d06a94546173bce09cbbce988`):
+release `0.0.85` (commit `c9ece50fc29f575d5a13c723ab5d1be853d21181`):
 
 - `ac200l.json` … `smeter.json` from `modbus-tcp/`
+
+Their decoding was compared with bluetti-community/bluetti-modbus 0.83.0 (commit `f219f00`).
 
 Do not edit them. To update, copy the files of a newer release, compare the decoding with
 bluetti-community/bluetti-modbus built from that release, and record both versions here. A new or

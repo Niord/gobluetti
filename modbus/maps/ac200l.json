@@ -143,6 +143,15 @@
             "length": 1
         },
         {
+            "name": "g_1_i_v",
+            "address": 50236,
+            "content": "uint",
+            "unit": "V",
+            "state_class": "measurement",
+            "device_class": "voltage",
+            "scale": 1
+        },
+        {
             "name": "pv_dc_count",
             "address": 50267,
             "content": "uint",

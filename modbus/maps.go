@@ -14,7 +14,7 @@ import (
 	"sync"
 )
 
-// The register maps of bluetti-registers release 0.0.83, unchanged; see
+// The register maps of bluetti-registers release 0.0.85, unchanged; see
 // maps/README.md.
 //
 //go:embed maps/*.json
@@ -58,7 +58,7 @@ func Models() []Model {
 	return ms
 }
 
-// Corrections to the maps, ported from bluetti-modbus e64f0e0 (import.py
+// Corrections to the maps, ported from bluetti-modbus f219f00 (import.py
 // unless noted). Each is behavior an owner found on a real unit.
 var (
 	// isolatedModels are read one field per request: a block read across
@@ -88,8 +88,12 @@ var (
 	// (REFERENCE_OFFSET_CURRENT_FIELDS, REFERENCE_OFFSET_CURRENT_EXEMPT).
 	refCurrentModels = map[string]bool{"balco260": true, "fp": true}
 	// optionalFields are not served by every firmware; each is read alone and
-	// dropped on exception 2 (bluetti_device.py _OPTIONAL_FIELDS).
-	optionalFields = map[string]map[string]bool{"balco260": {"d_working_mode": true}}
+	// dropped on exception 2 (bluetti_device.py _OPTIONAL_FIELDS). The AC200L
+	// grid voltage has been read on an AC200PL only.
+	optionalFields = map[string]map[string]bool{
+		"ac200l":   {"g_1_i_v": true},
+		"balco260": {"d_working_mode": true},
+	}
 	// freshConnModels get a new TCP connection per read: S Meter firmware
 	// before 300510150 serves its measurements only on the first read of a
 	// connection (modbus/read.py; bluetti-modbus-tcp-slave #13).
@@ -153,7 +157,7 @@ var flagNames = map[string]func(bit int) string{
 		return ""
 	},
 	"inverter_warning": func(bit int) string {
-		if bit <= 8 || bit == 16 || bit == 17 {
+		if bit <= 8 || bit == 14 || bit == 16 || bit == 17 {
 			return fmt.Sprintf("E%03d", 113+bit)
 		}
 		return ""

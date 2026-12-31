@@ -66,7 +66,7 @@ cloud only. For them, look at [bluetti-bt-lib](https://github.com/Patrick762/blu
 The package `github.com/Niord/gobluetti/modbus` reads stations over their **local Modbus TCP
 server**: no cloud, no account, and it keeps working when the BLUETTI cloud does not. It only
 reads. The register maps are those of
-[bluetti-registers](https://github.com/bluetti-community/bluetti-registers) release 0.0.83 (MIT),
+[bluetti-registers](https://github.com/bluetti-community/bluetti-registers) release 0.0.85 (MIT),
 embedded in the package, and the per-model behavior owners found on real units is ported from
 [bluetti-modbus](https://github.com/bluetti-community/bluetti-modbus) (MIT).
 
@@ -141,6 +141,8 @@ gobluetti-modbus -pack 2 balco260 192.168.1.60            # one battery pack
   (for example on the EP2000: grid power sign, pack temperature, energy totals that read 0). On the
   Apex 300 `d_num_battery_packs` reads 0, and on the Apex 300 and the EP2000 the time-to-full and
   time-to-empty registers carry the same value.
+- On a Balco 500 read the battery percent from `b_soc`: it does not serve `b_soc_total`, so the
+  library does not offer that field there.
 
 ## Requirements
 

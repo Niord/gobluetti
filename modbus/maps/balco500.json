@@ -163,24 +163,6 @@
             "device_class": "frequency"
         },
         {
-            "name": "g_i_p_local",
-            "address": 50215,
-            "content": "int",
-            "unit": "W",
-            "state_class": "measurement",
-            "device_class": "power",
-            "length": 2
-        },
-        {
-            "name": "ac_o_p_local",
-            "address": 50217,
-            "content": "uint",
-            "unit": "W",
-            "state_class": "measurement",
-            "device_class": "power",
-            "length": 2
-        },
-        {
             "name": "pv_i_p_local",
             "address": 50219,
             "content": "uint",
@@ -199,30 +181,8 @@
             "length": 2
         },
         {
-            "name": "g_i_e_local",
-            "address": 50223,
-            "content": "uint",
-            "unit": "kWh",
-            "scale": 0.1,
-            "category": "diagnostic",
-            "state_class": "total_increasing",
-            "device_class": "energy",
-            "length": 2
-        },
-        {
             "name": "g_o_e_local",
             "address": 50225,
-            "content": "uint",
-            "unit": "kWh",
-            "scale": 0.1,
-            "category": "diagnostic",
-            "state_class": "total_increasing",
-            "device_class": "energy",
-            "length": 2
-        },
-        {
-            "name": "ac_o_e_local",
-            "address": 50227,
             "content": "uint",
             "unit": "kWh",
             "scale": 0.1,
@@ -254,15 +214,6 @@
             "length": 2
         },
         {
-            "name": "d_self_consumption",
-            "address": 50233,
-            "content": "uint",
-            "unit": "%",
-            "num_min": 0,
-            "num_max": 100,
-            "state_class": "measurement"
-        },
-        {
             "name": "d_phase_count",
             "address": 50234,
             "content": "uint",
@@ -284,15 +235,6 @@
             "state_class": "measurement",
             "device_class": "voltage",
             "scale": 0.1
-        },
-        {
-            "name": "g_1_i_c",
-            "address": 50237,
-            "content": "int",
-            "unit": "A",
-            "scale": 0.1,
-            "state_class": "measurement",
-            "device_class": "current"
         },
         {
             "name": "g_2_i_p",
@@ -368,15 +310,6 @@
             "state_class": "measurement",
             "device_class": "voltage",
             "scale": 0.1
-        },
-        {
-            "name": "ac_1_o_c",
-            "address": 50247,
-            "content": "uint",
-            "unit": "A",
-            "scale": 0.1,
-            "state_class": "measurement",
-            "device_class": "current"
         },
         {
             "name": "ac_2_o_p",
@@ -581,12 +514,6 @@
             "device_class": "current"
         },
         {
-            "name": "d_num_battery_packs",
-            "address": 51001,
-            "content": "uint",
-            "category": "diagnostic"
-        },
-        {
             "name": "b_v_total",
             "address": 51002,
             "content": "uint",
@@ -603,47 +530,6 @@
             "scale": 0.1,
             "state_class": "measurement",
             "device_class": "current"
-        },
-        {
-            "name": "b_soc_total",
-            "address": 51004,
-            "content": "uint",
-            "unit": "%",
-            "num_min": 0,
-            "num_max": 100,
-            "state_class": "measurement",
-            "device_class": "battery"
-        },
-        {
-            "name": "b_soh_total",
-            "address": 51005,
-            "content": "uint",
-            "unit": "%",
-            "num_min": 0,
-            "num_max": 100,
-            "category": "diagnostic",
-            "state_class": "measurement"
-        },
-        {
-            "name": "b_status",
-            "address": 51006,
-            "content": "enum",
-            "options": "pack_charging_status",
-            "category": "diagnostic"
-        },
-        {
-            "name": "b_time_to_full_total",
-            "address": 51007,
-            "content": "uint",
-            "unit": "min",
-            "category": "diagnostic"
-        },
-        {
-            "name": "b_time_to_empty_total",
-            "address": 51008,
-            "content": "uint",
-            "unit": "min",
-            "category": "diagnostic"
         },
         {
             "name": "b_type",
@@ -803,20 +689,6 @@
             "content": "uint",
             "category": "diagnostic",
             "length": 2
-        },
-        {
-            "name": "b_time_to_full",
-            "address": 51248,
-            "content": "uint",
-            "unit": "min",
-            "category": "diagnostic"
-        },
-        {
-            "name": "b_time_to_empty",
-            "address": 51249,
-            "content": "uint",
-            "unit": "min",
-            "category": "diagnostic"
         },
         {
             "name": "d_iot_model",

@@ -163,6 +163,64 @@ func TestReadOptionalField(t *testing.T) {
 	}
 }
 
+func TestReadAC200LGridVoltage(t *testing.T) {
+	served := imageOf(t, "ac200l", map[uint16]uint16{50236: 231})
+	missing := imageOf(t, "ac200l", nil)
+	delete(missing, 50236)
+	total := len(models()["ac200l"].fields)
+	tests := []struct {
+		name  string
+		regs  map[uint16]uint16
+		want  Reading // zero: no reading
+		count int
+	}{
+		{name: "served", regs: served, want: Reading{Name: "g_1_i_v", Address: 50236, Value: 231, Unit: "V"}, count: total},
+		{name: "exception 2", regs: missing, count: total - 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := dialFake(t, newFakeStation(map[byte]map[uint16]uint16{1: tt.regs}), "ac200l")
+			rs, err := c.Read(t.Context())
+			if err != nil {
+				t.Fatalf("Read() error = %v", err)
+			}
+			if got := readingsByName(rs)["g_1_i_v"]; got != tt.want || len(rs) != tt.count {
+				t.Errorf("Read() g_1_i_v = %+v of %d readings, want %+v of %d", got, len(rs), tt.want, tt.count)
+			}
+		})
+	}
+}
+
+func TestReadBalco500Fields(t *testing.T) {
+	s := newFakeStation(map[byte]map[uint16]uint16{1: imageOf(t, "balco500", nil)})
+	c := dialFake(t, s, "balco500")
+	if _, err := c.Read(t.Context(), "b_soc_total"); err == nil || !strings.Contains(err.Error(), "b_soc_total") {
+		t.Errorf("Read(b_soc_total) error = %v, want an error naming b_soc_total", err)
+	}
+	if n := len(s.seen()); n != 0 {
+		t.Errorf("Read(b_soc_total) sent %d requests, want 0", n)
+	}
+	rs, err := c.Read(t.Context())
+	if err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	got := readingsByName(rs)
+	for _, name := range []string{"b_soc", "b_v_total", "b_c_total"} {
+		if _, ok := got[name]; !ok {
+			t.Errorf("Read() has no %s", name)
+		}
+	}
+	for _, name := range []string{
+		"g_i_p_local", "ac_o_p_local", "g_i_e_local", "ac_o_e_local", "d_self_consumption",
+		"g_1_i_c", "ac_1_o_c", "d_num_battery_packs", "b_soc_total", "b_soh_total", "b_status",
+		"b_time_to_full_total", "b_time_to_empty_total", "b_time_to_full", "b_time_to_empty",
+	} {
+		if r, ok := got[name]; ok {
+			t.Errorf("Read() returned %+v, which a Balco 500 does not serve", r)
+		}
+	}
+}
+
 func TestReadExceptionKeepsConn(t *testing.T) {
 	s := newFakeStation(map[byte]map[uint16]uint16{1: imageOf(t, "pa030", probePA030)})
 	s.exc[50002] = 4

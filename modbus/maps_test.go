@@ -68,9 +68,9 @@ func kindOf(f *field) string {
 }
 
 // TestMatchesBluettiModbus compares every field's width and decoding with the
-// profiles bluetti-modbus e64f0e0 builds from the same register maps.
+// profiles bluetti-modbus f219f00 builds from the same register maps.
 func TestMatchesBluettiModbus(t *testing.T) {
-	f, err := os.Open("testdata/bluetti-modbus-e64f0e0.txt")
+	f, err := os.Open("testdata/bluetti-modbus-f219f00.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,6 +273,7 @@ func TestDecode(t *testing.T) {
 		{model: "pa030", field: "d_inverter_type", regs: []uint16{0x5041, 0x3033, 0x0030, 0, 0, 0}, text: "PA030"},
 		{model: "pa030", field: "d_ver_arm", regs: []uint16{0x5D01, 0x0003}, value: 220417, text: "2204.17"},
 		{model: "pa030", field: "d_inverter_warning", regs: []uint16{0x0081, 0, 0, 0}, value: 2, text: "E113 E120"},
+		{model: "pa030", field: "d_inverter_warning", regs: []uint16{0x4000, 0, 0, 0}, value: 1, text: "E127"},
 		{model: "pa030", field: "d_charging_mode", regs: []uint16{3}, value: 3},
 		{model: "balco260", field: "b_c", regs: []uint16{30123}, value: 12.3},
 		{model: "balco260", field: "b_c", regs: []uint16{29877}, value: 12.3},

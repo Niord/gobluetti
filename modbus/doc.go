@@ -3,7 +3,7 @@
 // changes the station.
 //
 // The supported models and their fields come from the register maps of
-// bluetti-community/bluetti-registers (release 0.0.83, embedded), with the
+// bluetti-community/bluetti-registers (release 0.0.85, embedded), with the
 // per-model behavior that owners found on real hardware ported from
 // bluetti-community/bluetti-modbus. [Models] lists them with their product
 // names. Field names are those of the register maps, for example
